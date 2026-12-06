@@ -161,11 +161,11 @@ jobs:
           { echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"; echo "SESSION_SECRET=$(openssl rand -hex 32)";
             echo "SERVICE_SECRET=$(openssl rand -hex 32)"; echo "APP_ENV=staging"; } > .env
           echo "SMOKE_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
-      - name: Build all images with buildx (gateway Rust, School Python+C++, Business Java)
-        run: docker buildx bake --allow=fs.read=.. -f docker-compose.yml --load gateway school business solob-local
+      - name: Build all images with buildx (gateway Rust, School Python+C++, Business Java, Flow)
+        run: docker buildx bake --allow=fs.read=.. -f docker-compose.yml --load gateway school business solob-local flow
       - name: Images run as non-root and declare a HEALTHCHECK
         run: |
-          for i in gateway school business solob-local; do
+          for i in gateway school business solob-local flow; do
             u=$(docker image inspect solob-plus/$i:local --format '{{.Config.User}}')
             hc=$(docker image inspect solob-plus/$i:local --format '{{if .Config.Healthcheck}}yes{{end}}')
             echo "$i user=$u healthcheck=$hc"; [ -n "$u" ] && [ "$u" != root ] && [ "$u" != 0 ] && [ "$hc" = yes ]
@@ -195,6 +195,33 @@ jobs:
       - name: Tear down
         if: always()
         run: docker compose --env-file .env down -v
+
+  flow-python:
+    name: SOLOB Flow (Python) vs PostgreSQL 16 + School grader
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_USER: solob_ci, POSTGRES_PASSWORD: solob_ci_only_password, POSTGRES_DB: solob_ci}
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U solob_ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      APP_ENV: test
+      FLOW_WORKER: "0"
+      TEST_DATABASE_ADMIN_URL: postgres://solob_ci:solob_ci_only_password@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13', cache: pip, cache-dependency-path: polyglot/flow-python/requirements.txt}
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Build C++ grader
+        working-directory: polyglot/grading-cpp
+        run: cmake -S . -B build -G Ninja && cmake --build build --target solob-grade
+      - run: pip install -r requirements.txt pytest httpx
+        working-directory: polyglot/flow-python
+      - run: python -m pytest -q
+        working-directory: polyglot/flow-python
+        env: {GRADER_BIN: '${{ github.workspace }}/polyglot/grading-cpp/build/solob-grade'}
 
   solob-ai:
     name: SOLOB AI (Python, CPU) vs PostgreSQL 16

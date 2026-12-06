@@ -20,3 +20,4 @@ pub mod admin_ui;
 pub mod review_ui;
 pub mod contribute_ui;
 pub mod site;
+pub mod flow_ui;

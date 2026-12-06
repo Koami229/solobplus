@@ -137,5 +137,11 @@ de sous-processus par candidat coûterait plus cher que le calcul. Le C++ reste 
 - L'administration est portée dans gateway-rust (`admin.rs`, `admin_ui.rs`) : overview, toggle_flag, provision_user et seed_synthetic, plus update_privacy et export_data dans `/api/auth` et `/account`.
 - `SERVICE_SECRET` doit faire au moins 32 caractères et ne pas être une valeur factice. S'il manque, la valeur de repli n'est acceptée qu'avec `APP_ENV=development|test` ; sinon le service ne démarre pas.
 - Dockerfiles multi-stage, exécutés sans root : gateway sur distroless `nonroot`, school sur python slim avec le correcteur C++ compilé dans l'image, business sur temurin JRE alpine avec l'utilisateur 10001. Le compose est en lecture seule avec `cap_drop: ALL` et n'est **pas exécuté**.
-- La CI garde les deux jobs TS et ajoute les jobs Rust, Python+C++, C++ et Java sur PostgreSQL 16.
+- La CI garde les deux jobs TS et ajoute les jobs Rust, Python+C++, C++ et Java sur PostgreSQL 16, plus le job SOLOB Flow.
 - Parité détaillée : voir `PARITY.md`.
+
+## 10. SOLOB Flow (Python)
+
+Le moteur est `polyglot/flow-python` (port interne 8103). Il partage PostgreSQL 16 avec la passerelle. La migration `db/migrations/012_flow_engine.sql` est additive. La passerelle reste le seul point d'entrée : `/staffing/suivi` et `/staffing/approbations`. Le script `/static/flow.js` est auto-hébergé ; la CSP reste `script-src 'self'`.
+
+Le premier flux, `staffing_language_mission`, enchaîne la candidature publique, un contrôle School noté par `solob-grade`, une garde « pas d'affectation sans langue vérifiée », puis une approbation humaine. Les seuils en francs CFA sont des lignes `flow_config` à valeur NULL. Le détail est dans `ARCHITECTURE.md` à la racine.

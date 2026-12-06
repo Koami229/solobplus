@@ -24,6 +24,8 @@ pub struct Config {
     pub service_secret: String,
     pub school_url: String,
     pub business_url: String,
+    /// SOLOB Flow (Python). Unset: the public form still stores the application; the inbox explains that the engine is down.
+    pub flow_url: Option<String>,
     pub allow_memory_rate_limit_fallback: bool,
 }
 
@@ -104,6 +106,7 @@ impl Config {
             service_secret,
             school_url: g("SCHOOL_SERVICE_URL").unwrap_or_else(|| "http://127.0.0.1:8101".into()),
             business_url: g("BUSINESS_SERVICE_URL").unwrap_or_else(|| "http://127.0.0.1:8102".into()),
+            flow_url: g("FLOW_SERVICE_URL").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
             allow_memory_rate_limit_fallback: !production,
         })
     }
@@ -120,6 +123,7 @@ impl Config {
             service_secret: "test-service-secret-0123456789abcdef".into(),
             school_url: "http://127.0.0.1:1".into(),
             business_url: "http://127.0.0.1:1".into(),
+            flow_url: None,
             allow_memory_rate_limit_fallback: false,
         }
     }

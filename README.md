@@ -1,6 +1,10 @@
 # SOLOB+ — One Leg on School, One Leg on Business
 
-SOLOB+ is an African AI education and managed AI project delivery platform built as a modular monolith with **Next.js 15 (App Router)**, **React 19**, **TypeScript**, and **PostgreSQL 16** (with dual support for an external PostgreSQL daemon via `pg` or zero-dependency local/embedded PostgreSQL 16 via `@electric-sql/pglite`).
+SOLOB is an enterprise AI workflow platform — **AI proposes, rules decide, a human validates** — run first on SOLOB's own operations (Business, Staffing, School, Finance, Support, Procurement).
+
+The entry point is the Rust/Axum gateway (server-rendered HTML, strict CSP, CSRF, sessions). The workflow engine and this first flow are Python. PostgreSQL 16 is the database and the job queue. School remains Python, the corrector remains C++, Business remains Java until it is replaced. See [ARCHITECTURE.md](ARCHITECTURE.md).
+
+The Next.js application is archived in [`archive/legacy-nextjs/`](archive/legacy-nextjs/README.md). It is not what runs.
 
 ---
 
@@ -36,19 +40,27 @@ A managed AI operations and qualified talent delivery platform — **not** an op
 
 ---
 
-## Quick Start
+## SOLOB Flow — candidature, contrôle de langue, approbation
 
-> La pile actuelle (Rust, Python, Java, C++) se trouve dans `polyglot/` (voir `DEPLOYMENT.md`).
-> L'ancienne version TypeScript/Next.js 15 est archivée dans [`archive/legacy-nextjs/`](archive/legacy-nextjs/README.md), non maintenue et non déployée. Les commandes ci-dessous ne concernent que cette archive.
+A talent applies on `/staffing/candidater`. Flow assigns a School language check scored by `solob-grade`. A reviewer approves or rejects in `/staffing/approbations`. Approval assigns an internal mission only when the language check passed. Rejection stores the reason, visible on `/staffing/suivi`. Amount thresholds in CFA francs exist in `flow_config` and are left unset. Details and the local commands are in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Quick start
+
+```bash
+cd polyglot
+printf '%s\n' "POSTGRES_PASSWORD=$(openssl rand -hex 24)" "SESSION_SECRET=$(openssl rand -hex 32)" "SERVICE_SECRET=$(openssl rand -hex 32)" "APP_ENV=development" > .env
+docker compose --env-file .env up --build --wait
+```
+
+Gateway: `http://127.0.0.1:8100`. A run without Docker is described in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+The archived Next.js app, if you still need it:
 
 ```bash
 cd archive/legacy-nextjs
-for f in db .env.example DEPLOYMENT.md SECURITY.md; do ln -s ../../$f $f; done; cp .env.example .env   # fichiers partagés restés à la racine
-npm install
-npm run db:migrate
-npm run db:seed
-npm test
-npm run build && npm start
+for f in db .env.example DEPLOYMENT.md SECURITY.md; do ln -s ../../$f $f; done
+cp .env.example .env
+npm install && npm test
 ```
 
 ## Licence

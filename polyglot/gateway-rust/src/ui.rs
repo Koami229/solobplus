@@ -10,7 +10,7 @@ pub fn esc(s: &str) -> String {
 pub fn page(title: &str, body: &str) -> String { layout(title, body) }
 
 fn layout(title: &str, body: &str) -> String {
-    format!("<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{t}</title><link rel=\"stylesheet\" href=\"/static/app.css\"></head><body><header><strong>SOLOB+</strong><a href=\"/\">Accueil</a><a href=\"/school\">School</a><a href=\"/business\">Business</a><a href=\"/admin\">Admin</a></header><main>{body}</main></body></html>", t = esc(title))
+    format!("<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{t}</title><link rel=\"stylesheet\" href=\"/static/app.css\"></head><body><header><strong>SOLOB+</strong><a href=\"/\">Accueil</a><a href=\"/school\">School</a><a href=\"/business\">Business</a><a href=\"/staffing/approbations\">Approbations</a><a href=\"/admin\">Admin</a></header><main>{body}</main></body></html>", t = esc(title))
 }
 
 #[allow(dead_code)] // Maison publique : site.rs. Conservé pour les écrans qui s'appuient encore sur cette coquille.
