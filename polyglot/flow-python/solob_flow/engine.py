@@ -1,0 +1,183 @@
+"""Pure workflow engine: definitions, guards, transitions. No I/O."""
+from __future__ import annotations
+from dataclasses import dataclass
+
+from .errors import FlowError
+
+UNVERIFIED_MSG = (
+    "Aucune affectation : la langue n'est pas vérifiée. "
+    "Le contrôle School doit être réussi avant d'assigner une mission."
+)
+REASON_MSG = "Indiquez le motif du refus."
+
+
+@dataclass
+class Transition:
+    to: str
+    when: str | None = None
+
+
+@dataclass
+class Step:
+    key: str
+    kind: str  # system, wait, human, terminal
+    handler: str | None = None
+    transitions: tuple[Transition, ...] = ()
+
+
+@dataclass
+class Definition:
+    key: str
+    version: int
+    start: str
+    steps: dict[str, Step]
+
+    def step(self, key: str) -> Step:
+        try:
+            return self.steps[key]
+        except KeyError as e:
+            raise FlowError(500, "UNKNOWN_STEP", f"Étape inconnue : {key}") from e
+
+
+@dataclass
+class Instance:
+    id: str
+    definition_key: str
+    definition_version: int
+    subject_type: str
+    subject_id: str
+    status: str
+    current_step: str
+    context: dict
+    idempotency_key: str
+
+    def clone(self, **kw) -> "Instance":
+        data = {
+            "id": self.id,
+            "definition_key": self.definition_key,
+            "definition_version": self.definition_version,
+            "subject_type": self.subject_type,
+            "subject_id": self.subject_id,
+            "status": self.status,
+            "current_step": self.current_step,
+            "context": dict(self.context),
+            "idempotency_key": self.idempotency_key,
+        }
+        data.update(kw)
+        if "context" not in kw:
+            data["context"] = dict(self.context)
+        return Instance(**data)
+
+
+def guard(name: str, ctx: dict, decision: str | None = None, reason: str | None = None) -> bool:
+    if name == "has_language":
+        return bool(ctx.get("language_code") and ctx.get("talent_user_id") and ctx.get("test_assigned"))
+    if name == "approved_and_language_verified":
+        return decision == "approve" and bool(ctx.get("language_verified"))
+    if name == "rejected":
+        return decision == "reject" and bool(reason and str(reason).strip())
+    raise FlowError(500, "UNKNOWN_GUARD", f"Garde inconnue : {name}")
+
+
+def _status_for(step: Step) -> str:
+    if step.kind == "human":
+        return "waiting_human"
+    if step.kind == "wait":
+        return "waiting"
+    if step.kind == "terminal":
+        if step.key == "rejected":
+            return "rejected"
+        if step.key == "failed":
+            return "failed"
+        return "completed"
+    return "running"
+
+
+def enter(defn: Definition, inst: Instance, step_key: str, ctx: dict) -> Instance:
+    step = defn.step(step_key)
+    return inst.clone(status=_status_for(step), current_step=step.key, context=ctx)
+
+
+def after_handler(defn: Definition, inst: Instance, outcome: dict) -> Instance:
+    step = defn.step(inst.current_step)
+    if step.kind != "system":
+        raise FlowError(409, "NOT_A_SYSTEM_STEP", "Cette étape n'est pas automatique.")
+    extra = dict(outcome or {})
+    drop = set(extra.pop("_drop", []) or [])
+    ctx = {**inst.context, **extra}
+    for key in drop:
+        ctx.pop(key, None)
+    guarded = [t for t in step.transitions if t.when and guard(t.when, ctx)]
+    if guarded:
+        target = guarded[0].to
+    else:
+        defaults = [t for t in step.transitions if not t.when]
+        if not defaults:
+            raise FlowError(500, "NO_TRANSITION", f"Aucune transition depuis {step.key}.")
+        target = defaults[0].to
+    return enter(defn, inst, target, ctx)
+
+
+def wakeup(defn: Definition, inst: Instance, ctx: dict) -> Instance:
+    step = defn.step(inst.current_step)
+    if step.kind != "wait":
+        raise FlowError(409, "NOT_WAITING", "Ce dossier n'attend pas de réponse.")
+    defaults = [t for t in step.transitions if not t.when]
+    if not defaults:
+        raise FlowError(500, "NO_TRANSITION", f"Aucune transition depuis {step.key}.")
+    return enter(defn, inst, defaults[0].to, ctx)
+
+
+def decide(defn: Definition, inst: Instance, decision: str, reason: str, extra: dict | None = None) -> Instance:
+    step = defn.step(inst.current_step)
+    if step.kind != "human":
+        raise FlowError(409, "NOT_WAITING_HUMAN", "Ce dossier n'est pas en attente d'une décision humaine.")
+    if decision not in ("approve", "reject"):
+        raise FlowError(400, "UNKNOWN_DECISION", "Décision inconnue.")
+    ctx = {**inst.context, **(extra or {})}
+    ctx["decision"] = decision
+    ctx["decision_reason"] = (reason or "").strip()
+    matches = [t for t in step.transitions if t.when and guard(t.when, ctx, decision, reason)]
+    if not matches:
+        if decision == "approve":
+            raise FlowError(409, "UNVERIFIED_LANGUAGE_PROFICIENCY", UNVERIFIED_MSG)
+        raise FlowError(400, "REASON_REQUIRED", REASON_MSG)
+    return enter(defn, inst, matches[0].to, ctx)
+
+
+def validate(defn: Definition) -> None:
+    if defn.start not in defn.steps:
+        raise FlowError(500, "INVALID_DEFINITION", "L'étape de départ n'existe pas.")
+    seen: set[str] = set()
+    stack: set[str] = set()
+
+    def walk(key: str) -> None:
+        if key in stack:
+            raise FlowError(500, "INVALID_DEFINITION", f"Cycle à l'étape {key}.")
+        if key in seen:
+            return
+        stack.add(key)
+        step = defn.step(key)
+        for t in step.transitions:
+            if t.to not in defn.steps:
+                raise FlowError(500, "INVALID_DEFINITION", f"Transition vers {t.to} inconnue.")
+            walk(t.to)
+        stack.remove(key)
+        seen.add(key)
+
+    walk(defn.start)
+    if seen != set(defn.steps):
+        missing = set(defn.steps) - seen
+        raise FlowError(500, "INVALID_DEFINITION", f"Étapes injoignables : {sorted(missing)}")
+
+
+def amount_gate(raw: str | None, compensation_cents: int) -> str:
+    """How a configured CFA-franc threshold applies. Empty means unset — no number is assumed."""
+    if raw is None or str(raw).strip() == "":
+        return "unset"
+    text = str(raw).strip()
+    if not text.isdigit():
+        return "invalid"
+    if compensation_cents > int(text):
+        return "exceeds"
+    return "within"

@@ -1,0 +1,443 @@
+"""Persist the engine, drive system steps, and apply human commands. Idempotent."""
+from __future__ import annotations
+import hashlib
+import hmac
+import logging
+import os
+import secrets
+
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Json
+
+from . import handlers
+from .definition import STAFFING
+from .engine import Instance, after_handler, decide, wakeup
+from .errors import FlowError
+
+log = logging.getLogger("solob_flow")
+REVIEW_ROLES = {"reviewer", "operator", "admin"}
+LOCK_OWNER = "flow"
+
+
+def connect(url: str):
+    if not url:
+        raise FlowError(503, "DATABASE_UNAVAILABLE", "Base non configurée.")
+    return psycopg.connect(url, autocommit=True, row_factory=dict_row)
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _inst_from(row) -> Instance:
+    ctx = row["context"] or {}
+    if isinstance(ctx, str):
+        import json
+        ctx = json.loads(ctx)
+    return Instance(
+        id=row["id"],
+        definition_key=row["definition_key"],
+        definition_version=row["definition_version"],
+        subject_type=row["subject_type"],
+        subject_id=row["subject_id"],
+        status=row["status"],
+        current_step=row["current_step"],
+        context=dict(ctx),
+        idempotency_key=row["idempotency_key"],
+    )
+
+
+def _load(conn, instance_id: str, lock: bool = False) -> Instance | None:
+    sql = "SELECT * FROM flow_instances WHERE id=%s"
+    if lock:
+        sql += " FOR UPDATE"
+    row = conn.execute(sql, (instance_id,)).fetchone()
+    return _inst_from(row) if row else None
+
+
+def _save(conn, inst: Instance) -> None:
+    conn.execute(
+        """UPDATE flow_instances SET status=%s, current_step=%s, context=%s, updated_at=now() WHERE id=%s""",
+        (inst.status, inst.current_step, Json(inst.context), inst.id),
+    )
+
+
+def _event(conn, instance_id: str, step: str, event_type: str, actor_id, actor_role, payload: dict | None = None) -> None:
+    conn.execute(
+        """INSERT INTO flow_events (instance_id, step, event_type, actor_id, actor_role, payload)
+           VALUES (%s,%s,%s,%s,%s,%s)""",
+        (instance_id, step, event_type, actor_id, actor_role, Json(payload or {})),
+    )
+
+
+def _audit_blocked(conn, inst: Instance, actor: dict | None) -> None:
+    actor = actor or {}
+    conn.execute(
+        """INSERT INTO audit_events
+           (id, actor_user_id, actor_role, pillar, action, target_type, target_id, status, redacted_metadata_json)
+           VALUES (%s,%s,%s,'business','TASK_ASSIGNMENT_BLOCKED_UNVERIFIED_LANGUAGE','FLOW_INSTANCE',%s,'DENIED',%s)""",
+        (
+            handlers.new_id("aud"),
+            actor.get("id"),
+            actor.get("role"),
+            inst.id,
+            Json({"languageCode": inst.context.get("language_code"), "languageVerified": bool(inst.context.get("language_verified"))}),
+        ),
+    )
+    _event(conn, inst.id, inst.current_step, "guard_blocked", actor.get("id"), actor.get("role"), {"code": "UNVERIFIED_LANGUAGE_PROFICIENCY"})
+
+
+def view(conn, instance_id: str) -> dict:
+    inst = _load(conn, instance_id)
+    if not inst:
+        raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
+    ctx = inst.context
+    return {
+        "ok": True,
+        "instanceId": inst.id,
+        "status": inst.status,
+        "step": inst.current_step,
+        "languageVerified": bool(ctx.get("language_verified")),
+        "scorePercent": ctx.get("score_percent"),
+        "amountGate": ctx.get("amount_gate"),
+        "taskId": ctx.get("task_id"),
+        "definition": inst.definition_key,
+    }
+
+
+def _store_token(conn, instance_id: str, token: str) -> None:
+    conn.execute(
+        """INSERT INTO flow_access_tokens (instance_id, token_hash, expires_at)
+           VALUES (%s,%s, now() + interval '30 days')
+           ON CONFLICT (instance_id) DO UPDATE SET token_hash=EXCLUDED.token_hash, expires_at=EXCLUDED.expires_at""",
+        (instance_id, token_hash(token)),
+    )
+
+
+def start_inquiry(conn, inquiry_id: str, access_token: str | None = None) -> dict:
+    key = f"inquiry:{inquiry_id}"
+    row = conn.execute("SELECT id FROM flow_instances WHERE idempotency_key=%s", (key,)).fetchone()
+    if row:
+        if access_token:
+            with conn.transaction():
+                _store_token(conn, row["id"], access_token)
+        drive(conn, row["id"])
+        return view(conn, row["id"])
+    inquiry = conn.execute(
+        "SELECT id FROM public_inquiries WHERE id=%s AND kind='talent' AND service='staffing'",
+        (inquiry_id,),
+    ).fetchone()
+    if not inquiry:
+        raise FlowError(404, "INQUIRY_NOT_FOUND", "Candidature introuvable.")
+    inst_id = handlers.new_id("flw")
+    token = access_token or secrets.token_urlsafe(32)
+    try:
+        with conn.transaction():
+            conn.execute(
+                """INSERT INTO flow_instances
+                   (id, definition_key, definition_version, subject_type, subject_id, status, current_step, context, idempotency_key)
+                   VALUES (%s,%s,1,'public_inquiry',%s,'running','intake','{}'::jsonb,%s)""",
+                (inst_id, STAFFING.key, inquiry_id, key),
+            )
+            _store_token(conn, inst_id, token)
+            _event(conn, inst_id, "intake", "instance_started", None, None, {"inquiryId": inquiry_id})
+    except psycopg.errors.UniqueViolation:
+        row = conn.execute("SELECT id FROM flow_instances WHERE idempotency_key=%s", (key,)).fetchone()
+        inst_id = row["id"]
+        if access_token:
+            with conn.transaction():
+                _store_token(conn, inst_id, access_token)
+    drive(conn, inst_id)
+    return view(conn, inst_id)
+
+
+def _backoff_seconds(attempts: int) -> int:
+    if os.environ.get("APP_ENV", "").lower() == "test":
+        return 0
+    return min(max(attempts, 1), 30)
+
+
+def _reclaim(conn) -> None:
+    with conn.transaction():
+        conn.execute(
+            """UPDATE flow_jobs SET status='pending', locked_at=NULL, updated_at=now()
+               WHERE status='running' AND locked_at < now() - interval '60 seconds'"""
+        )
+
+
+def _open_approval(conn, inst: Instance) -> None:
+    conn.execute(
+        """INSERT INTO flow_approvals (id, instance_id, step, status)
+           VALUES (%s,%s,%s,'pending')
+           ON CONFLICT (instance_id, step) DO NOTHING""",
+        (handlers.new_id("apr"), inst.id, inst.current_step),
+    )
+
+
+def drive(conn, instance_id: str) -> dict:
+    _reclaim(conn)
+    for _ in range(12):
+        claimed = _claim(conn, instance_id)
+        if claimed is None:
+            return view(conn, instance_id)
+        job_id, handler_name, step_key = claimed
+        try:
+            with conn.transaction():
+                inst = _load(conn, instance_id, lock=True)
+                if inst is None or inst.current_step != step_key:
+                    conn.execute("UPDATE flow_jobs SET status='done', updated_at=now() WHERE id=%s", (job_id,))
+                    continue
+                outcome = handlers.run(conn, handler_name, inst)
+                new_inst = after_handler(STAFFING, inst, outcome)
+                _save(conn, new_inst)
+                _event(conn, inst.id, step_key, "handler_completed", None, None, {"next": new_inst.current_step})
+                _event(conn, inst.id, new_inst.current_step, "step_entered", None, None, {})
+                if new_inst.status == "waiting_human":
+                    _open_approval(conn, new_inst)
+                conn.execute(
+                    "UPDATE flow_jobs SET status='done', locked_at=NULL, updated_at=now(), last_error=NULL WHERE id=%s",
+                    (job_id,),
+                )
+        except Exception as e:
+            message = e.message if isinstance(e, FlowError) else "Erreur interne du flux."
+            code = e.code if isinstance(e, FlowError) else "FLOW_STEP_FAILED"
+            with conn.transaction():
+                row = conn.execute("SELECT attempts, max_attempts FROM flow_jobs WHERE id=%s", (job_id,)).fetchone()
+                attempts = row["attempts"] if row else 1
+                max_attempts = row["max_attempts"] if row else 5
+                dead = attempts >= max_attempts
+                conn.execute(
+                    """UPDATE flow_jobs SET status=%s, last_error=%s, locked_at=NULL, updated_at=now(),
+                       available_at=now() + make_interval(secs => %s) WHERE id=%s""",
+                    ("dead" if dead else "pending", f"{code}: {message}"[:500], _backoff_seconds(attempts), job_id),
+                )
+                if dead:
+                    conn.execute("UPDATE flow_instances SET status='failed', updated_at=now() WHERE id=%s", (instance_id,))
+                    _event(conn, instance_id, step_key, "step_failed", None, None, {"code": code})
+            if isinstance(e, FlowError):
+                raise
+            log.exception("flow step failed")
+            raise FlowError(500, "FLOW_STEP_FAILED", "L'étape automatique a échoué.") from e
+    raise FlowError(500, "FLOW_STEP_LIMIT", "Trop d'étapes enchaînées.")
+
+
+def _claim(conn, instance_id: str):
+    with conn.transaction():
+        inst = _load(conn, instance_id, lock=True)
+        if inst is None:
+            return None
+        step = STAFFING.step(inst.current_step)
+        if step.kind != "system" or not step.handler:
+            return None
+        key = f"{inst.id}:{step.key}"
+        conn.execute(
+            """INSERT INTO flow_jobs (instance_id, step, idempotency_key, status)
+               VALUES (%s,%s,%s,'pending')
+               ON CONFLICT (idempotency_key) DO NOTHING""",
+            (inst.id, step.key, key),
+        )
+        job = conn.execute("SELECT * FROM flow_jobs WHERE idempotency_key=%s FOR UPDATE", (key,)).fetchone()
+        if job["status"] == "done":
+            # The step is still the current one, so the previous completion did not advance it.
+            conn.execute(
+                "UPDATE flow_jobs SET status='pending', attempts=0, last_error=NULL, locked_at=NULL, available_at=now(), updated_at=now() WHERE id=%s",
+                (job["id"],),
+            )
+        elif job["status"] == "dead":
+            conn.execute("UPDATE flow_instances SET status='failed', updated_at=now() WHERE id=%s AND status='running'", (inst.id,))
+            return None
+        elif job["status"] == "running":
+            return None
+        elif job["status"] != "pending":
+            return None
+        claimed = conn.execute(
+            """UPDATE flow_jobs SET status='running', attempts=attempts+1, locked_at=now(), locked_by=%s, updated_at=now()
+               WHERE id=%s AND status='pending' AND available_at <= now()
+               RETURNING id""",
+            (LOCK_OWNER, job["id"]),
+        ).fetchone()
+        if not claimed:
+            return None
+        return claimed["id"], step.handler, step.key
+
+
+def _require_reviewer(conn, actor: dict) -> None:
+    if not actor or actor.get("role") not in REVIEW_ROLES or not actor.get("id"):
+        raise FlowError(403, "FORBIDDEN_ROLE", "Seul un relecteur, un opérateur ou un administrateur peut décider.")
+    row = conn.execute("SELECT role, is_active FROM users WHERE id=%s", (actor["id"],)).fetchone()
+    if not row or not row["is_active"] or row["role"] != actor["role"] or row["role"] not in REVIEW_ROLES:
+        raise FlowError(403, "FORBIDDEN_ROLE", "Le compte qui décide n'a pas le rôle requis.")
+
+
+def _token_ok(conn, instance_id: str, token: str | None) -> bool:
+    if not token:
+        return False
+    row = conn.execute(
+        "SELECT token_hash FROM flow_access_tokens WHERE instance_id=%s AND expires_at > now()",
+        (instance_id,),
+    ).fetchone()
+    if not row:
+        return False
+    return hmac.compare_digest(row["token_hash"], token_hash(token))
+
+
+def submit_test(conn, instance_id: str, token: str | None, answers: dict) -> dict:
+    if not isinstance(answers, dict) or len(answers) > 10:
+        raise FlowError(400, "INVALID_ANSWERS", "Réponses illisibles.")
+    if any(len(str(v)) > 4000 for v in answers.values()):
+        raise FlowError(400, "ANSWERS_TOO_LARGE", "Une réponse est trop longue.")
+    with conn.transaction():
+        inst = _load(conn, instance_id, lock=True)
+        if inst is None:
+            raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
+        if not _token_ok(conn, instance_id, token):
+            raise FlowError(403, "BAD_TOKEN", "Ce code de suivi ne correspond pas au dossier.")
+        if inst.current_step == "await_test":
+            ctx = {**inst.context, "answers": {str(k): str(v) for k, v in answers.items()}}
+            new_inst = wakeup(STAFFING, inst, ctx)
+            _save(conn, new_inst)
+            _event(conn, inst.id, "await_test", "test_submitted", inst.context.get("talent_user_id"), "contributor", {})
+            _event(conn, inst.id, new_inst.current_step, "step_entered", None, None, {})
+        elif inst.current_step != "record_result":
+            return view(conn, instance_id)
+    return drive(conn, instance_id)
+
+
+def decide_human(conn, instance_id: str, decision: str, reason: str, actor: dict) -> dict:
+    _require_reviewer(conn, actor)
+    reason = (reason or "").strip()
+    if len(reason) > 2000:
+        raise FlowError(400, "REASON_TOO_LONG", "Le motif dépasse 2 000 caractères.")
+    try:
+        with conn.transaction():
+            inst = _load(conn, instance_id, lock=True)
+            if inst is None or inst.definition_key != STAFFING.key:
+                raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
+            approval = conn.execute(
+                "SELECT status, reason FROM flow_approvals WHERE instance_id=%s AND step='human_review' FOR UPDATE",
+                (instance_id,),
+            ).fetchone()
+            if approval and approval["status"] in ("approved", "rejected"):
+                same = (approval["status"] == "approved" and decision == "approve") or (
+                    approval["status"] == "rejected" and decision == "reject" and (approval["reason"] or "") == reason
+                )
+                if same:
+                    pass
+                else:
+                    raise FlowError(409, "ALREADY_DECIDED", "Une décision a déjà été enregistrée.")
+            elif inst.current_step != "human_review":
+                raise FlowError(409, "NOT_WAITING_HUMAN", "Ce dossier n'est pas en attente d'une décision.")
+            else:
+                extra = {"approved_by": actor["id"], "approved_by_role": actor["role"]}
+                new_inst = decide(STAFFING, inst, decision, reason, extra)
+                _save(conn, new_inst)
+                stored = reason or None
+                status_name = "approved" if decision == "approve" else "rejected"
+                conn.execute(
+                    """INSERT INTO flow_approvals (id, instance_id, step, status, reason, decided_by, decided_at)
+                       VALUES (%s,%s,'human_review',%s,%s,%s,now())
+                       ON CONFLICT (instance_id, step) DO UPDATE
+                         SET status=EXCLUDED.status, reason=EXCLUDED.reason, decided_by=EXCLUDED.decided_by, decided_at=now()
+                       WHERE flow_approvals.status='pending'""",
+                    (handlers.new_id("apr"), instance_id, status_name, stored, actor["id"]),
+                )
+                _event(
+                    conn,
+                    instance_id,
+                    "human_review",
+                    "approval_decided",
+                    actor["id"],
+                    actor["role"],
+                    {"decision": decision},
+                )
+                _event(conn, instance_id, new_inst.current_step, "step_entered", actor["id"], actor["role"], {})
+    except FlowError as e:
+        if e.code == "UNVERIFIED_LANGUAGE_PROFICIENCY":
+            with conn.transaction():
+                inst = _load(conn, instance_id)
+                if inst:
+                    _audit_blocked(conn, inst, actor)
+        raise
+    return drive(conn, instance_id)
+
+
+def apply_command(conn, *, command: str, instance_id: str | None, access_token: str | None, actor: dict | None,
+                  reason: str | None, answers: dict | None, idempotency_key: str | None) -> tuple[int, dict]:
+    if idempotency_key:
+        if len(idempotency_key) > 200:
+            raise FlowError(400, "BAD_IDEMPOTENCY_KEY", "Clé d'idempotence trop longue.")
+        prev = conn.execute("SELECT http_status, result_json FROM flow_commands WHERE idempotency_key=%s", (idempotency_key,)).fetchone()
+        if prev:
+            return prev["http_status"], prev["result_json"]
+    try:
+        if command == "submit_test":
+            if not instance_id and access_token:
+                row = conn.execute(
+                    "SELECT instance_id FROM flow_access_tokens WHERE token_hash=%s AND expires_at > now()",
+                    (token_hash(access_token),),
+                ).fetchone()
+                instance_id = row["instance_id"] if row else None
+            if not instance_id:
+                raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
+            body = submit_test(conn, instance_id, access_token, answers or {})
+            status = 200
+        elif command in ("approve", "reject"):
+            if not instance_id:
+                raise FlowError(400, "INSTANCE_REQUIRED", "Le dossier est requis.")
+            body = decide_human(conn, instance_id, command, reason or "", actor or {})
+            status = 200
+        else:
+            raise FlowError(400, "UNKNOWN_COMMAND", "Commande inconnue.")
+    except FlowError as e:
+        body = {"ok": False, "error": {"code": e.code, "message": e.message}}
+        status = e.status
+        if idempotency_key and status < 500:
+            _remember(conn, idempotency_key, instance_id, command, status, body)
+        raise
+    if idempotency_key:
+        _remember(conn, idempotency_key, instance_id, command, status, body)
+    return status, body
+
+
+def _remember(conn, key: str, instance_id, command: str, status: int, body: dict) -> None:
+    try:
+        with conn.transaction():
+            conn.execute(
+                """INSERT INTO flow_commands (idempotency_key, instance_id, command, http_status, result_json)
+                   VALUES (%s,%s,%s,%s,%s) ON CONFLICT (idempotency_key) DO NOTHING""",
+                (key, instance_id, command, status, Json(body)),
+            )
+    except psycopg.Error:
+        log.exception("idempotency write failed")
+
+
+def kick_pending(conn, limit: int = 5) -> int:
+    """Start talent inquiries that never entered the flow, then resume system steps."""
+    n = 0
+    rows = conn.execute(
+        """SELECT i.id FROM public_inquiries i
+           WHERE i.kind='talent' AND i.service='staffing'
+             AND NOT EXISTS (SELECT 1 FROM flow_instances f WHERE f.idempotency_key = 'inquiry:' || i.id)
+           ORDER BY i.created_at LIMIT %s""",
+        (limit,),
+    ).fetchall()
+    for row in rows:
+        try:
+            start_inquiry(conn, row["id"], access_token=None)
+            n += 1
+        except Exception:
+            log.exception("kick inquiry %s", row["id"])
+    stuck = conn.execute(
+        """SELECT id FROM flow_instances
+           WHERE status='running' AND updated_at < now() - interval '5 seconds'
+           ORDER BY updated_at LIMIT %s""",
+        (limit,),
+    ).fetchall()
+    for row in stuck:
+        try:
+            drive(conn, row["id"])
+            n += 1
+        except Exception:
+            log.exception("resume %s", row["id"])
+    return n

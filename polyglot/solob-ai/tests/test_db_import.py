@@ -1,7 +1,9 @@
 """A01 : l'import SAKC en base refuse et journalise toute ressource sans droits établis (SAKC_TEST_PG_DSN, migrations 004+010)."""
-import os, uuid, pytest
+import os, pathlib, uuid, pytest
 from solob_ai.sakc.schema import Resource, RightsStatus
 from solob_ai.sakc.db_import import import_resources, refusal_reason
+
+_DB = pathlib.Path(__file__).resolve().parents[3] / "db"
 
 def res(status=RightsStatus.VERIFIED, lic="CC-BY-4.0", proof="proof://p1", src="t-a01", text=None):
     return Resource(source_id=src, url="https://ex.org/" + uuid.uuid4().hex, license=lic, rights_status=status, proof_ref=proof,
@@ -20,6 +22,10 @@ def test_db_import_refuses_and_logs_without_rights():
     import psycopg
     dsn = os.environ["SAKC_TEST_PG_DSN"]; v = "t-a01-" + uuid.uuid4().hex[:6]
     with psycopg.connect(dsn, autocommit=True) as c:
+        # Self-contained: pytest order must not be what creates sakc_import_refusals (migration 010).
+        for folder in ("migrations", "migrations-ai"):
+            for f in sorted((_DB / folder).glob("0*.sql")):
+                c.execute(f.read_text())
         c.execute("INSERT INTO sakc_sources(source_id,name,url,license,rights_status,proof) VALUES ('t-a01','w','u','CC-BY-4.0','rights_verified','{\"a\":1}') ON CONFLICT DO NOTHING")
         c.execute("INSERT INTO sakc_sources(source_id,name,url,license,rights_status) VALUES ('t-a01-x','x','u','?','unknown') ON CONFLICT DO NOTHING")
     ok, bad1, bad2, bad3 = res(), res(RightsStatus.UNKNOWN), res(src="t-a01-x"), res(proof="")

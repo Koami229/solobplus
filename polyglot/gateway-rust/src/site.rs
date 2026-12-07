@@ -244,9 +244,9 @@ const SKILLS: &[&str] = &[
     "Marketing, vente, rédaction, finance, ressources humaines",
 ];
 
-struct Issued {
-    token: String,
-    set: bool,
+pub(crate) struct Issued {
+    pub(crate) token: String,
+    pub(crate) set: bool,
 }
 
 #[derive(Clone, Default)]
@@ -289,7 +289,7 @@ fn offer_by_path(path: &str) -> Option<&'static Offer> {
     OFFERS.iter().find(|o| o.path == path)
 }
 
-fn issue_csrf(cfg: &Config, hm: &HeaderMap) -> Issued {
+pub(crate) fn issue_csrf(cfg: &Config, hm: &HeaderMap) -> Issued {
     let cookies = h::parse_cookies(hm);
     if let Some(tok) = h::session_token(hm) {
         if crypto::verify_session_token_format(&cfg.session_secret, &tok) {
@@ -315,7 +315,7 @@ fn issue_csrf(cfg: &Config, hm: &HeaderMap) -> Issued {
     }
 }
 
-fn check_csrf(cfg: &Config, hm: &HeaderMap, form_token: &str) -> Result<(), AppError> {
+pub(crate) fn check_csrf(cfg: &Config, hm: &HeaderMap, form_token: &str) -> Result<(), AppError> {
     h::enforce_csrf(&Method::POST, hm, Some(form_token))?;
     let cookies = h::parse_cookies(hm);
     let cookie = cookies
@@ -531,7 +531,7 @@ fn font(bytes: &'static [u8]) -> Response {
         .into_response()
 }
 
-fn page(status: StatusCode, cfg: &Config, body: String, issued: &Issued) -> Response {
+pub(crate) fn page(status: StatusCode, cfg: &Config, body: String, issued: &Issued) -> Response {
     let mut res = (
         status,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
@@ -551,7 +551,7 @@ fn page(status: StatusCode, cfg: &Config, body: String, issued: &Issued) -> Resp
     res
 }
 
-async fn viewer(s: &AppState, hm: &HeaderMap) -> Result<Option<AuthUser>, AppError> {
+pub(crate) async fn viewer(s: &AppState, hm: &HeaderMap) -> Result<Option<AuthUser>, AppError> {
     auth::authenticate(&s.pool, &s.cfg, h::session_token(hm).as_deref()).await
 }
 
@@ -724,7 +724,10 @@ async fn talent_post(
     if let Some(res) = limited(&s, &hm, &inquiry.email, &issued).await? {
         return Ok(res);
     }
-    store(&s, &hm, &inquiry).await?;
+    let inquiry_id = store(&s, &hm, &inquiry).await?;
+    if let Some(response) = crate::flow_ui::after_talent_application(&s, &inquiry_id).await {
+        return Ok(response);
+    }
     Ok(Redirect::to("/staffing/candidature-envoyee").into_response())
 }
 
@@ -841,7 +844,7 @@ async fn limited(
     Ok(None)
 }
 
-async fn store(s: &AppState, hm: &HeaderMap, q: &Inquiry) -> Result<(), AppError> {
+async fn store(s: &AppState, hm: &HeaderMap, q: &Inquiry) -> Result<String, AppError> {
     let id = crypto::create_id("inq");
     let user = viewer(s, hm).await?;
     sqlx::query("INSERT INTO public_inquiries (id, kind, service, full_name, email, organization, availability, skills, languages, message) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
@@ -865,7 +868,7 @@ async fn store(s: &AppState, hm: &HeaderMap, q: &Inquiry) -> Result<(), AppError
         json!({"kind": q.kind, "service": q.service}),
     )
     .await;
-    Ok(())
+    Ok(id)
 }
 
 fn refused(cfg: &Config, issued: &Issued, status: u16, msg: &str) -> Response {
@@ -1068,7 +1071,7 @@ fn privacy_main() -> &'static str {
 </div></article>"
 }
 
-fn document(title: &str, pole: &str, csrf: &str, user: Option<&AuthUser>, main: &str) -> String {
+pub(crate) fn document(title: &str, pole: &str, csrf: &str, user: Option<&AuthUser>, main: &str) -> String {
     let mut nav = String::from("<ul class=\"nav-links\">");
     for (href, label, key) in NAV {
         let cur = if *key == pole {
@@ -1095,7 +1098,7 @@ fn document(title: &str, pole: &str, csrf: &str, user: Option<&AuthUser>, main: 
 <header class=\"nav\"><a class=\"brand\" href=\"/\">SOLOB</a>{nav}{account}</header>\
 <main id=\"contenu\">{main}</main>\
 <footer class=\"foot wrap\"><div><p class=\"brand-foot\">SOLOB</p><p class=\"motto\">Chez SOLOB, tous ne forment qu'un.</p></div>\
-<nav><a href=\"/confidentialite\">Confidentialité</a><a href=\"/school\">School</a><a href=\"/business\">Espace Business</a><a href=\"/login\">Connexion</a></nav></footer>\
+<nav><a href=\"/confidentialite\">Confidentialité</a><a href=\"/staffing/suivi\">Suivi de candidature</a><a href=\"/staffing/approbations\">Approbations</a><a href=\"/school\">School</a><a href=\"/business\">Espace Business</a><a href=\"/login\">Connexion</a></nav></footer>\
 </body></html>",
         esc(title)
     )

@@ -43,6 +43,7 @@ services:
       SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
       SCHOOL_SERVICE_URL: http://school:8101
       BUSINESS_SERVICE_URL: http://business:8102
+      FLOW_SERVICE_URL: http://flow:8103
       BIND_ADDR: 0.0.0.0:8100
       PAYMENT_PROVIDER: disabled
     ports: ["127.0.0.1:8100:8100"]
@@ -50,6 +51,7 @@ services:
       migrate: {condition: service_completed_successfully}
       school: {condition: service_healthy}
       business: {condition: service_healthy}
+      flow: {condition: service_healthy}
   school:    # Python FastAPI + C++ grader — internal only
     <<: *common
     image: solob-plus/school:local
@@ -93,6 +95,17 @@ services:
       SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
       PAYMENT_PROVIDER: disabled
     volumes: [storage:/data/storage]
+    tmpfs: [/tmp]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+  flow:      # Python workflow engine — internal only
+    <<: *common
+    image: solob-plus/flow:local
+    build: {context: ., dockerfile: flow-python/Dockerfile}
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: *db_url
+      SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
+      GRADER_BIN: /usr/local/bin/solob-grade
     tmpfs: [/tmp]
     depends_on: {migrate: {condition: service_completed_successfully}}
 networks:
