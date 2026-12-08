@@ -14,9 +14,11 @@ pub async fn page(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, 
         let main = format!("<article class=\"sheet\"><div class=\"wrap\"><h1>Centre de commande</h1><p class=\"err\">{}</p></div></article>", ui::esc(msg));
         return Ok(render(&s, status, &issued, user.as_ref(), &main));
     }
-    let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM workflow_runs").fetch_one(&s.pool).await.unwrap_or(0);
-    let dead: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM step_jobs WHERE status='dead'").fetch_one(&s.pool).await.unwrap_or(0);
-    let calls: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_calls").fetch_one(&s.pool).await.unwrap_or(0);
+    let mut tx = crate::db::staff_tx(&s.pool).await?;
+    let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM workflow_runs").fetch_one(&mut *tx).await.unwrap_or(0);
+    let dead: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM step_jobs WHERE status='dead'").fetch_one(&mut *tx).await.unwrap_or(0);
+    let calls: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_calls").fetch_one(&mut *tx).await.unwrap_or(0);
+    tx.commit().await?;
     let main = format!(
         "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Plateforme</p><h1>Centre de commande</h1>\
 <p>Exécutions : <strong>{runs}</strong>.</p>\

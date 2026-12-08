@@ -15,9 +15,13 @@ def pool(url: str, autocommit: bool = False) -> ConnectionPool:
     with _lock:
         p = _pools.get(key)
         if p is None:
+            def _scope(conn):
+                conn.execute("SELECT set_config('app.staff', '0', false), set_config('app.org_id', '', false)")
+                if not conn.autocommit:
+                    conn.commit()
             p = ConnectionPool(url, min_size=int(os.environ.get("DB_POOL_MIN", "1")), max_size=int(os.environ.get("DB_POOL_MAX", "10")),
                                kwargs={"row_factory": dict_row, "autocommit": autocommit}, timeout=5.0, open=True,
-                               check=ConnectionPool.check_connection, name=f"school-{'ac' if autocommit else 'tx'}")
+                               configure=_scope, check=ConnectionPool.check_connection, name=f"school-{'ac' if autocommit else 'tx'}")
             _pools[key] = p
         return p
 

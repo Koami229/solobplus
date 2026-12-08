@@ -24,9 +24,13 @@ LOCK_OWNER = "flow"
 
 
 def connect(url: str):
+    """The flow API and the worker. Platform staff: the queue covers every organisation."""
     if not url:
         raise FlowError(503, "DATABASE_UNAVAILABLE", "Base non configurée.")
-    return psycopg.connect(url, autocommit=True, row_factory=dict_row)
+    conn = psycopg.connect(url, autocommit=True, row_factory=dict_row)
+    conn.execute("SET ROLE solob_worker")
+    conn.execute("SELECT set_config('app.staff', '1', false), set_config('app.org_id', '', false)")
+    return conn
 
 
 def token_hash(token: str) -> str:

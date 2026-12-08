@@ -501,6 +501,7 @@ fn row_from(r: &sqlx::postgres::PgRow) -> FlowRow {
 
 async fn load_by_token(s: &AppState, token: &str) -> Result<Option<FlowRow>, AppError> {
     let hash = crypto::sha256_hex(token);
+    let mut tx = crate::db::staff_tx(&s.pool).await?;
     let row = sqlx::query(
         "SELECT i.id, i.status, i.current_step AS step, i.context::text AS context_text, \
          COALESCE(q.full_name, '') AS full_name, COALESCE(q.email, '') AS email, \
@@ -510,12 +511,14 @@ async fn load_by_token(s: &AppState, token: &str) -> Result<Option<FlowRow>, App
          WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND t.expires_at > now()",
     )
     .bind(hash)
-    .fetch_optional(&s.pool)
+    .fetch_optional(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(row.as_ref().map(row_from))
 }
 
 async fn load_instance(s: &AppState, id: &str) -> Result<Option<FlowRow>, AppError> {
+    let mut tx = crate::db::staff_tx(&s.pool).await?;
     let row = sqlx::query(
         "SELECT i.id, i.status, i.current_step AS step, i.context::text AS context_text, \
          COALESCE(q.full_name, '') AS full_name, COALESCE(q.email, '') AS email, \
@@ -524,12 +527,14 @@ async fn load_instance(s: &AppState, id: &str) -> Result<Option<FlowRow>, AppErr
          WHERE i.id = $1 AND i.definition_key = 'staffing_language_mission'",
     )
     .bind(id)
-    .fetch_optional(&s.pool)
+    .fetch_optional(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(row.as_ref().map(row_from))
 }
 
 async fn load_inbox(s: &AppState) -> Result<Vec<FlowRow>, AppError> {
+    let mut tx = crate::db::staff_tx(&s.pool).await?;
     let rows = sqlx::query(
         "SELECT i.id, i.status, i.current_step AS step, i.context::text AS context_text, \
          COALESCE(q.full_name, '') AS full_name, COALESCE(q.email, '') AS email, \
@@ -538,8 +543,9 @@ async fn load_inbox(s: &AppState) -> Result<Vec<FlowRow>, AppError> {
          WHERE i.definition_key = 'staffing_language_mission' \
          ORDER BY CASE WHEN i.status = 'waiting_human' THEN 0 ELSE 1 END, i.updated_at DESC LIMIT 100",
     )
-    .fetch_all(&s.pool)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(rows.iter().map(row_from).collect())
 }
 

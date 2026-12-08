@@ -8,7 +8,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .db import Db
+from .db import ACTOR, Db
 from .errors import Actor, AppError
 from .secrets import resolve_service_secret
 from .service import BUSINESS_ROLES, CREATED_ACTIONS, BusinessService
@@ -95,7 +95,12 @@ def make_handler(app: BusinessApp):
                 elif path == "/health":
                     raise AppError(405, "METHOD_NOT_ALLOWED", "GET only.")
                 elif path == "/projects" and method == "POST":
-                    body = app.svc.create_project(app.actor(self.headers), _read_body(self))
+                    actor = app.actor(self.headers)
+                    token = ACTOR.set(actor)
+                    try:
+                        body = app.svc.create_project(actor, _read_body(self))
+                    finally:
+                        ACTOR.reset(token)
                     status = 201
                 elif path == "/projects":
                     raise AppError(405, "METHOD_NOT_ALLOWED", "POST only.")
@@ -103,10 +108,14 @@ def make_handler(app: BusinessApp):
                     actor = app.actor(self.headers)
                     incoming = _read_body(self)
                     action = incoming.get("action") if isinstance(incoming, dict) else ""
-                    if action == "create_project":
-                        body = app.svc.create_project(actor, incoming)
-                    else:
-                        body = app.svc.dispatch(actor, incoming)
+                    token = ACTOR.set(actor)
+                    try:
+                        if action == "create_project":
+                            body = app.svc.create_project(actor, incoming)
+                        else:
+                            body = app.svc.dispatch(actor, incoming)
+                    finally:
+                        ACTOR.reset(token)
                     if action in CREATED_ACTIONS:
                         status = 201
                 elif path == "/actions":
@@ -114,15 +123,19 @@ def make_handler(app: BusinessApp):
                 elif method != "GET":
                     raise AppError(405, "METHOD_NOT_ALLOWED", "GET only.")
                 elif path == "/workspace":
-                    body = app.svc.workspace(app.actor(self.headers))
+                    body = _scoped(app, self, lambda actor: app.svc.workspace(actor))
                 elif path.startswith("/tasks/"):
-                    body = app.svc.task(app.actor(self.headers), _rid(path, "/tasks/"))
+                    rest = _rid(path, "/tasks/")
+                    body = _scoped(app, self, lambda actor: app.svc.task(actor, rest))
                 elif path.startswith("/reports/"):
-                    body = app.svc.report(app.actor(self.headers), _rid(path, "/reports/"))
+                    rest = _rid(path, "/reports/")
+                    body = _scoped(app, self, lambda actor: app.svc.report(actor, rest))
                 elif path.startswith("/matches/"):
-                    body = app.svc.matches(app.actor(self.headers), _rid(path, "/matches/"))
+                    rest = _rid(path, "/matches/")
+                    body = _scoped(app, self, lambda actor: app.svc.matches(actor, rest))
                 elif path.startswith("/files/"):
-                    body = app.svc.file(app.actor(self.headers), _rid(path, "/files/"))
+                    rest = _rid(path, "/files/")
+                    body = _scoped(app, self, lambda actor: app.svc.file(actor, rest))
                 else:
                     raise AppError(404, "NOT_FOUND", "Unknown resource.")
             except AppError as e:
@@ -141,6 +154,15 @@ def make_handler(app: BusinessApp):
             self.wfile.write(raw)
 
     return Handler
+
+
+def _scoped(app: BusinessApp, handler, fn):
+    actor = app.actor(handler.headers)
+    token = ACTOR.set(actor)
+    try:
+        return fn(actor)
+    finally:
+        ACTOR.reset(token)
 
 
 def _rid(path: str, prefix: str) -> str:

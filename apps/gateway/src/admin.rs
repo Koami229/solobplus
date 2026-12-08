@@ -36,10 +36,12 @@ fn payment_mode() -> &'static str {
 
 pub async fn overview(pool: &PgPool, cfg: &Config, user: Option<&AuthUser>) -> Result<Value, AppError> {
     ensure_flags(pool).await?;
+    let mut tx = crate::db::staff_tx(pool).await?;
     let counts = sqlx::query_scalar::<_, Value>("SELECT json_build_object(
         'users_count', (SELECT COUNT(*)::text FROM users), 'school_docs_count', (SELECT COUNT(*)::text FROM school_documents),
         'business_projects_count', (SELECT COUNT(*)::text FROM business_projects), 'tasks_count', (SELECT COUNT(*)::text FROM business_tasks))")
-        .fetch_one(pool).await?;
+        .fetch_one(&mut *tx).await?;
+    tx.commit().await?;
     let admin_details = match user {
         Some(u) if u.role == "admin" || u.role == "operator" => json!({
             "recentAudits": rows(pool, "SELECT id, actor_user_id, actor_role, pillar, action, target_type, target_id, status, created_at FROM audit_events ORDER BY created_at DESC LIMIT 40", None).await?,

@@ -19,7 +19,7 @@ gateway-rust (Axum) :8100          the only process exposed to browsers
      PostgreSQL 16    schema, sessions, rate limits, and the job queue
 ```
 
-Business runs as Python. The Java sources stay in `apps/business` so the same characterization suite can be run against them; compose and CI no longer build that service. A later deployment target is an Ubuntu 24.04 VM behind Cloudflare. That deployment is not part of this tree.
+Business runs as Python. The Java sources stay in `apps/business` so the same characterization suite can be run against them; compose and CI no longer build that service. The gateway connects as `solob_app`, the flow engine as `solob_worker`, and migrations as `solob_migrator`. Row security is forced on workflow runs and business projects. A later deployment target is an Ubuntu 24.04 VM behind Cloudflare. That deployment is not part of this tree.
 
 ## SOLOB Flow
 

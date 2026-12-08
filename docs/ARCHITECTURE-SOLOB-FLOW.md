@@ -40,7 +40,7 @@ L'IA propose, les règles décident, l'humain valide. SOLOB devient la plateform
 
 - Les PR #12 à #17 ne sont pas modifiées. Le travail courant part de `staging/integration-nuit-wave4`, qui est poussée. Les PR #18, #19 et #20 y sont fusionnées.
 - Le code actif est sous `apps/` (gateway, flow, school, business, grading) et `ml/` (solob-ai, solob-local). L'archive Next.js n'est plus dans la CI.
-- Le service Business lancé par compose est Python. Les sources Java restent dans `apps/business` pour rejouer la même suite. Les connexions du gateway et du moteur utilisent encore le propriétaire des tables : RLS n'est pas forcé. Les sources C++ du correcteur sont encore dans l'arbre. Rien n'est déployé.
+- Le service Business lancé par compose est Python. Les sources Java restent dans `apps/business` pour rejouer la même suite. La passerelle se connecte en `solob_app`, le moteur en `solob_worker`, et les migrations en `solob_migrator`. RLS est forcé sur les dossiers et les projets. Les sources C++ du correcteur sont encore dans l'arbre : `grade_with_cpp` les appelle encore. Rien n'est déployé.
 
 ## Concept produit
 
