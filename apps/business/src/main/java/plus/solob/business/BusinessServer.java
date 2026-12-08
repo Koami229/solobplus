@@ -184,7 +184,7 @@ public final class BusinessServer {
                 try (var ps = c.prepareStatement("""
                         INSERT INTO business_projects (id,organization_id,client_user_id,title,service_mode,service_category,status,
                           description,deliverables_spec,acceptance_criteria,target_languages_json,target_dialects_json,
-                          budget_amount_cents,estimated_cost_cents,currency,deadline_date)
+                          amount_minor,estimated_amount_minor,currency,deadline_date)
                         VALUES (?,?,?,?,?,?,'SUBMITTED',?,?,?,?::jsonb,?::jsonb,?,?,?,?)""")) {
                     int i = 1;
                     ps.setString(i++, pid); ps.setString(i++, orgId); ps.setString(i++, a.id()); ps.setString(i++, title);

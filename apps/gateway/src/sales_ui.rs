@@ -164,7 +164,7 @@ async fn load_rows(s: &AppState) -> Result<Vec<Row>, AppError> {
     let rows = sqlx::query(
         "SELECT i.id, i.current_step AS step, i.status, i.context::text AS context_text, COALESCE(q.full_name,'') AS full_name, \
          COALESCE(p.draft_text,'') AS draft_text, COALESCE(p.questions_json::text,'[]') AS questions, COALESCE(p.completeness,0) AS completeness \
-         FROM flow_instances i LEFT JOIN public_inquiries q ON q.id=i.subject_id \
+         FROM workflow_runs i LEFT JOIN public_inquiries q ON q.id=i.subject_id \
          LEFT JOIN flow_proposals p ON p.instance_id=i.id \
          WHERE i.definition_key='business_sales_quote' ORDER BY i.updated_at DESC LIMIT 100",
     ).fetch_all(&s.pool).await?;
@@ -178,7 +178,7 @@ async fn load_one(s: &AppState, id: &str) -> Result<Option<Row>, AppError> {
     let row = sqlx::query(
         "SELECT i.id, i.current_step AS step, i.status, i.context::text AS context_text, COALESCE(q.full_name,'') AS full_name, \
          COALESCE(p.draft_text,'') AS draft_text, COALESCE(p.questions_json::text,'[]') AS questions, COALESCE(p.completeness,0) AS completeness \
-         FROM flow_instances i LEFT JOIN public_inquiries q ON q.id=i.subject_id \
+         FROM workflow_runs i LEFT JOIN public_inquiries q ON q.id=i.subject_id \
          LEFT JOIN flow_proposals p ON p.instance_id=i.id \
          WHERE i.id=$1 AND i.definition_key='business_sales_quote'",
     ).bind(id).fetch_optional(&s.pool).await?;

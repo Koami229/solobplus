@@ -45,14 +45,14 @@ def test_approve_with_a_verified_language_waits_for_finance():
 
 
 def test_finance_approval_needs_a_human_amount_and_then_assigns():
-    waiting = _inst(step="finance_amount", language_verified=True, amount_cents=None)
+    waiting = _inst(step="finance_amount", language_verified=True, amount_minor=None)
     with pytest.raises(FlowError) as caught:
         decide(STAFFING, waiting, "approve", "", {"finance_approved_by": "usr_f"})
     assert caught.value.code == "AMOUNT_REQUIRED"
-    ready = _inst(step="finance_amount", language_verified=True, amount_cents=1500, currency="USD")
+    ready = _inst(step="finance_amount", language_verified=True, amount_minor=1500, currency="USD")
     moved = decide(STAFFING, ready, "approve", "", {"finance_approved_by": "usr_f"})
     assert moved.current_step == "assign_mission"
-    assert moved.context["amount_cents"] == 1500
+    assert moved.context["amount_minor"] == 1500
 
 
 def test_a_failed_attempt_can_be_retaken_once():

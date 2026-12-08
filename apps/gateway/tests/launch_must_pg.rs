@@ -218,7 +218,7 @@ async fn french_full_text_search_missions_with_stemming() {
     let r = router(&pool);
     let (ck, _, cid) = user(&r, &pool, "client@e.org", "org_client").await;
     sqlx::query("INSERT INTO organizations(id, owner_user_id, name, country, industry, contact_email) VALUES ('org_t',$1,'Org','BJ','IA','o@e.org')").bind(&cid).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO business_projects(id, organization_id, client_user_id, title, service_mode, service_category, description, deliverables_spec, acceptance_criteria, budget_amount_cents)
+    sqlx::query("INSERT INTO business_projects(id, organization_id, client_user_id, title, service_mode, service_category, description, deliverables_spec, acceptance_criteria, amount_minor)
                  VALUES ('prj_t','org_t',$1,'Transcriptions des enregistrements médicaux','MANAGED_PROJECT','AFRICAN_LANG_TRANSCRIPTION_ANNOTATION','d','d','d',0)").bind(&cid).execute(&pool).await.unwrap();
     let (st, _, b) = send(&r, get("/search?q=enregistrement%20transcription", &ck)).await;
     assert_eq!(st, StatusCode::OK); assert!(b.contains("Transcriptions des enregistrements médicaux"), "{b}");

@@ -48,12 +48,12 @@ async fn reviewer(r: &Router, pool: &PgPool) -> String {
 fn seed_sql() -> &'static str {
     "INSERT INTO public_inquiries (id, kind, service, full_name, email, organization, availability, skills, languages, message)
      VALUES ('inq_ui', 'talent', 'staffing', 'Ama K', 'ama.ui@example.org', 'Cotonou', 'plein', 'Relecture', 'fon', 'Candidature visible dans la file.');
-     INSERT INTO flow_instances (id, definition_key, definition_version, subject_type, subject_id, status, current_step, context, idempotency_key)
+     INSERT INTO workflow_runs (id, definition_key, definition_version, subject_type, subject_id, status, current_step, context, idempotency_key)
      VALUES ('flw_ui', 'staffing_language_mission', 1, 'public_inquiry', 'inq_ui', 'waiting_human', 'human_review',
        '{\"language_code\":\"fon\",\"language_verified\":true,\"score_percent\":100,\"prompts\":[{\"id\":\"q1\",\"prompt\":\"Écrivez une phrase de contrôle.\"}]}',
        'inquiry:inq_ui');
-     INSERT INTO flow_approvals (id, instance_id, step, status) VALUES ('apr_ui', 'flw_ui', 'human_review', 'pending');
-     INSERT INTO flow_instances (id, definition_key, definition_version, subject_type, subject_id, status, current_step, context, idempotency_key)
+     INSERT INTO human_tasks (id, instance_id, step, status) VALUES ('apr_ui', 'flw_ui', 'human_review', 'pending');
+     INSERT INTO workflow_runs (id, definition_key, definition_version, subject_type, subject_id, status, current_step, context, idempotency_key)
      VALUES ('flw_wait', 'staffing_language_mission', 1, 'public_inquiry', 'inq_ui', 'waiting', 'await_test',
        '{\"language_code\":\"fon\",\"language_verified\":false,\"prompts\":[{\"id\":\"q1\",\"prompt\":\"Écrivez une phrase de contrôle.\"}]}',
        'inquiry:inq_ui_wait');"

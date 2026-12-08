@@ -27,7 +27,7 @@ SECRET = "a" * 40
 
 def _code_for(conn, email: str) -> str:
     body = conn.execute(
-        "SELECT body FROM flow_outbox WHERE to_email=%s ORDER BY created_at DESC LIMIT 1",
+        "SELECT body FROM outbox WHERE to_email=%s ORDER BY created_at DESC LIMIT 1",
         (email,),
     ).fetchone()["body"]
     return body.split(" : ", 1)[1].splitlines()[0].strip()
@@ -41,7 +41,7 @@ def test_unknown_address_and_known_address_get_the_same_reply(db_url):
         known = request_code(conn, "Suivi.Flow@example.org", "ip-a", LogMailer())
         assert unknown["message"] == known["message"] == GENERIC_REQUEST
         assert conn.execute(
-            "SELECT COUNT(*) AS n FROM flow_outbox WHERE to_email='personne.flow@example.org'"
+            "SELECT COUNT(*) AS n FROM outbox WHERE to_email='personne.flow@example.org'"
         ).fetchone()["n"] == 0
         code = _code_for(conn, "suivi.flow@example.org")
         opened = redeem_code(conn, "suivi.flow@example.org", code, "ip-a")

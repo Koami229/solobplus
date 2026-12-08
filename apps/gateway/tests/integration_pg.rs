@@ -52,7 +52,7 @@ async fn migrations_are_idempotent() {
     let Some(pool) = fresh_db().await else { return };
     assert!(db::migrate(&pool).await.unwrap().is_empty());
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM schema_migrations").fetch_one(&pool).await.unwrap();
-    assert_eq!(n, 7);
+    assert_eq!(n, 8);
 }
 
 #[tokio::test]

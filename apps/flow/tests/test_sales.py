@@ -40,13 +40,13 @@ def test_quote_waits_for_a_human_then_finance_then_an_explicit_send(db_url):
         started = start_quote(conn, iid)
         assert started["step"] == "proposal_review"
         inst = started["instanceId"]
-        ctx = conn.execute("SELECT context FROM flow_instances WHERE id=%s", (inst,)).fetchone()["context"]
+        ctx = conn.execute("SELECT context FROM workflow_runs WHERE id=%s", (inst,)).fetchone()["context"]
         assert ctx["category"] is None
         assert ctx["urgency"] == "2026-12-20"
         assert ctx["completeness"] == 100
         assert "Aucune source publique" in ctx["research_note"]
         assert "USD" not in ctx["draft_text"] and "FCFA" not in ctx["draft_text"]
-        assert conn.execute("SELECT COUNT(*) AS n FROM flow_outbox WHERE to_email='awa.sales@example.org'").fetchone()["n"] == 0
+        assert conn.execute("SELECT COUNT(*) AS n FROM outbox WHERE to_email='awa.sales@example.org'").fetchone()["n"] == 0
         seller = _user(conn, "seller.sales@example.org", "reviewer", "business")
         with pytest.raises(FlowError):
             edit_proposal(conn, inst, seller, "Le prix est 10 USD.", "AFRICAN_LANG_TRANSCRIPTION_ANNOTATION")
@@ -61,17 +61,17 @@ def test_quote_waits_for_a_human_then_finance_then_an_explicit_send(db_url):
         payer = _user(conn, "payer.sales@example.org", "finance", "core")
         ready = decide_human(conn, inst, "approve", "", payer)
         assert ready["step"] == "await_send"
-        assert conn.execute("SELECT COUNT(*) AS n FROM flow_outbox WHERE to_email='awa.sales@example.org' AND status='logged'").fetchone()["n"] == 0
+        assert conn.execute("SELECT COUNT(*) AS n FROM outbox WHERE to_email='awa.sales@example.org' AND status='logged'").fetchone()["n"] == 0
         sent = decide_human(conn, inst, "send", "", seller)
         assert sent["step"] == "await_outcome"
-        assert conn.execute("SELECT COUNT(*) AS n FROM flow_outbox WHERE to_email='awa.sales@example.org' AND status='logged'").fetchone()["n"] == 1
-        assert conn.execute("SELECT COUNT(*) AS n FROM flow_outbox WHERE to_email='awa.sales@example.org' AND status='held'").fetchone()["n"] == 2
+        assert conn.execute("SELECT COUNT(*) AS n FROM outbox WHERE to_email='awa.sales@example.org' AND status='logged'").fetchone()["n"] == 1
+        assert conn.execute("SELECT COUNT(*) AS n FROM outbox WHERE to_email='awa.sales@example.org' AND status='held'").fetchone()["n"] == 2
         won = decide_human(conn, inst, "won", "Le besoin décrit correspond au service demandé.", seller)
         assert won["step"] == "won"
         project = conn.execute(
-            "SELECT service_category, currency, budget_amount_cents FROM business_projects WHERE id=%s",
+            "SELECT service_category, currency, amount_minor FROM business_projects WHERE id=%s",
             (conn.execute("SELECT project_id FROM flow_proposals WHERE instance_id=%s", (inst,)).fetchone()["project_id"],),
         ).fetchone()
         assert project["service_category"] == "AFRICAN_LANG_TRANSCRIPTION_ANNOTATION"
-        assert project["currency"] == "USD" and project["budget_amount_cents"] == 2500
+        assert project["currency"] == "USD" and project["amount_minor"] == 2500
         assert conn.execute("SELECT value_text FROM flow_config WHERE key='approval.amount.sales_proposal_usd'").fetchone()["value_text"] is None
