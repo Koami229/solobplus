@@ -1,101 +1,41 @@
-"""Staffing flow: application → School language check → human decision → mission or refusal."""
+"""Workflow graphs are loaded from workflows/*.yaml. This module does not define a second graph."""
 from __future__ import annotations
+from pathlib import Path
+
+import yaml
+
 from .engine import Definition, Step, Transition, validate
 from .language import display_name
 
-STAFFING = Definition(
-    key="staffing_language_mission",
-    version=2,
-    start="intake",
-    steps={
-        "intake": Step("intake", "system", "intake", (Transition("assign_test"),)),
-        "assign_test": Step(
-            "assign_test",
-            "system",
-            "assign_language_test",
-            (Transition("await_test", "has_language"), Transition("human_review")),
-        ),
-        "await_test": Step("await_test", "wait", None, (Transition("record_result"),)),
-        "record_result": Step(
-            "record_result",
-            "system",
-            "score_language_test",
-            (
-                Transition("human_review", "language_passed"),
-                Transition("assign_test", "retake_available"),
-                Transition("notify_rejection"),
-            ),
-        ),
-        "human_review": Step(
-            "human_review",
-            "human",
-            None,
-            (
-                Transition("finance_amount", "approved_and_language_verified"),
-                Transition("notify_rejection", "rejected"),
-            ),
-        ),
-        "finance_amount": Step(
-            "finance_amount",
-            "human",
-            None,
-            (
-                Transition("assign_mission", "finance_amount_ready"),
-                Transition("notify_rejection", "rejected"),
-            ),
-        ),
-        "assign_mission": Step("assign_mission", "system", "assign_mission", (Transition("done"),)),
-        "notify_rejection": Step("notify_rejection", "system", "notify_rejection", (Transition("rejected"),)),
-        "done": Step("done", "terminal"),
-        "rejected": Step("rejected", "terminal"),
-    },
-)
+WORKFLOWS = Path(__file__).resolve().parents[3] / "workflows"
 
-validate(STAFFING)
 
-SALES = Definition(
-    key="business_sales_quote",
-    version=1,
-    start="intake",
-    steps={
-        "intake": Step("intake", "system", "sales_intake", (Transition("qualify"),)),
-        "qualify": Step("qualify", "system", "sales_qualify", (Transition("draft"),)),
-        "draft": Step("draft", "system", "sales_draft", (Transition("proposal_review"),)),
-        "proposal_review": Step(
-            "proposal_review",
-            "human",
-            None,
-            (Transition("finance_amount", "proposal_ready"), Transition("close_lost", "rejected")),
-        ),
-        "finance_amount": Step(
-            "finance_amount",
-            "human",
-            None,
-            (Transition("await_send", "finance_amount_ready"), Transition("close_lost", "rejected")),
-        ),
-        "await_send": Step(
-            "await_send",
-            "human",
-            None,
-            (Transition("record_send", "send_requested"), Transition("close_lost", "deal_lost")),
-        ),
-        "record_send": Step("record_send", "system", "sales_record_send", (Transition("await_outcome"),)),
-        "await_outcome": Step(
-            "await_outcome",
-            "human",
-            None,
-            (Transition("create_project", "deal_won"), Transition("close_lost", "deal_lost")),
-        ),
-        "create_project": Step("create_project", "system", "sales_create_project", (Transition("won"),)),
-        "close_lost": Step("close_lost", "system", "sales_close_lost", (Transition("lost"),)),
-        "won": Step("won", "terminal"),
-        "lost": Step("lost", "terminal"),
-    },
-)
+def _transitions(raw: dict) -> tuple[Transition, ...]:
+    if "transitions" in raw:
+        return tuple(Transition(item["to"], item.get("when")) for item in raw["transitions"])
+    if "to" in raw:
+        return (Transition(raw["to"], raw.get("when")),)
+    return ()
 
-validate(SALES)
 
-DEFINITIONS = {STAFFING.key: STAFFING, SALES.key: SALES}
+def load_dir(path: Path = WORKFLOWS) -> dict[str, Definition]:
+    found: dict[str, Definition] = {}
+    for file in sorted(path.glob("*.yaml")):
+        raw = yaml.safe_load(file.read_text())
+        steps = {}
+        for item in raw["steps"]:
+            steps[item["key"]] = Step(item["key"], item["kind"], item.get("handler"), _transitions(item))
+        defn = Definition(raw["key"], int(raw["version"]), raw["start"], steps)
+        validate(defn)
+        found[defn.key] = defn
+    if not found:
+        raise RuntimeError(f"No workflow YAML in {path}")
+    return found
+
+
+DEFINITIONS = load_dir()
+STAFFING = DEFINITIONS["staffing_language_mission"]
+SALES = DEFINITIONS["business_sales_quote"]
 
 MAX_LANGUAGE_ATTEMPTS = 2
 

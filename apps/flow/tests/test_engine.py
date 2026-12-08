@@ -1,6 +1,6 @@
 import pytest
 
-from solob_flow.definition import STAFFING, questions_for
+from solob_flow.definition import SALES, STAFFING, questions_for
 from solob_flow.engine import UNVERIFIED_MSG, Instance, after_handler, amount_gate, decide, validate
 from solob_flow.errors import FlowError
 from solob_flow.language import parse_language
@@ -96,18 +96,13 @@ def test_amount_gate_is_not_used_for_decisions():
     assert amount_gate("0", 1) == "not_used"
 
 
-def test_yaml_definition_names_the_same_steps():
-    from pathlib import Path
-    text = (Path(__file__).resolve().parents[3] / "workflows" / "staffing_language_mission.yaml").read_text()
-    named = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("- id:"):
-            named.append(stripped.split(":", 1)[1].strip())
-    assert named == [
+def test_yaml_is_the_only_graph():
+    assert list(STAFFING.steps) == [
         "intake", "assign_test", "await_test", "record_result", "human_review",
         "finance_amount", "assign_mission", "notify_rejection", "done", "rejected",
     ]
+    assert STAFFING.version == 2
+    assert SALES.key == "business_sales_quote" and SALES.version == 1
 
 
 def test_language_test_states_the_terms_the_grader_looks_for():
