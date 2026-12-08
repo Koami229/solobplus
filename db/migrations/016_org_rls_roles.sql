@@ -4,6 +4,8 @@
 
 DO $$
 BEGIN
+  -- Roles are cluster-wide. Parallel tests migrate separate databases at once.
+  PERFORM pg_advisory_xact_lock(872361);
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_migrator') THEN CREATE ROLE solob_migrator NOLOGIN; END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_worker') THEN CREATE ROLE solob_worker NOLOGIN; END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_readonly') THEN CREATE ROLE solob_readonly NOLOGIN; END IF;
