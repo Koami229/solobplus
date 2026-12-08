@@ -1,17 +1,16 @@
 # Architecture SOLOB — Plateforme IA d'entreprise sur Vultr
 
-Proposition pour reconstruire SOLOB en plateforme d'opérations pilotée par l'IA, présentée au parcours « Powering the Future of Work » de Vultr. Elle fait tourner les propres métiers de SOLOB (Business, Staffing, School) sur cinq familles de workflows, avec validation humaine aux étapes sensibles. État au 7 décembre 2026 (heure de Porto-Novo).
+SOLOB+ fait tourner ses propres métiers (Business, Staffing, School) sur une plateforme d'opérations : l'IA propose, les règles décident, une personne valide. L'hébergement cible est une VM Vultr à Paris, derrière Cloudflare. Ce n'est pas un exercice de hackathon. État au 8 décembre 2026.
 
 Sources :
 
 - https://github.com/Koami229/solobplus
-- https://lablab.build/ai-hackathons/vultr-hackathon
 - https://api.vultrinference.com/docs/models
 - https://www.vultr.com/pricing/
 - https://www.vultr.com/products/managed-databases/
 - https://docs.vultr.com/product-overviews
 
-Ce fichier reprend le document d'architecture approuvé. Les décisions plus récentes du propriétaire, lorsqu'elles sont plus précises, sont appliquées dans le code et signalées dans `ARCHITECTURE.md` (pas de seuil de montant, toute somme approuvée par le rôle Comptabilité et Finance, dollars d'abord, deux tentatives de test de langue, codes à usage unique sans mot de passe).
+Les décisions plus récentes du propriétaire, lorsqu'elles sont plus précises, l'emportent : pas de seuil de montant, toute somme approuvée par Comptabilité et Finance, dollars d'abord, deux tentatives de test de langue, codes à usage unique sans mot de passe. Python est le langage par défaut pour remplacer Java et C++ ; Rust est utilisé si Python ne tient pas la latence, le débit ou la parité. Qui peut saisir un montant reste ouvert : la comptabilité et un administrateur peuvent saisir, seule la comptabilité approuve.
 
 ## L'essentiel
 
@@ -19,12 +18,11 @@ L'IA propose, les règles décident, l'humain valide. SOLOB devient la plateform
 
 | | |
 |---|---|
-| Nom de travail | SOLOB Flow (proposition, à valider) |
-| Parcours visé | Vultr — « Powering the Future of Work » (VM Vultr obligatoire, Serverless Inference facultatif) |
+| Nom | SOLOB+ |
+| Hébergement visé | VM Vultr Paris, Object Storage, Serverless Inference, Cloudflare devant. Rien n'est déployé tant que l'adresse et le domaine ne sont pas donnés. |
 | Profondeur | 3 flux complets (Ventes, RH/Staffing + School, Finance) et 2 flux plus courts (Support, Achats) |
-| Stack recommandée | Rust (passerelle et pages, réutilisée) + Python (moteur, agents, School, IA) + PostgreSQL 16. Java et C++ retirés de la démo |
-| Hébergement | 1 VM Vultr Paris 2 vCPU / 4 Go, Docker Compose, Vultr Object Storage, Vultr Serverless Inference, Cloudflare devant |
-| Règle de contenu | Aucun prix, client ni référence inventés ; données de démo fictives et signalées comme telles |
+| Stack | Rust pour la passerelle et les pages. Python pour le moteur, les domaines, School et l'écriture. Rust à la place de Python là où le débit ou la parité l'exigent. PostgreSQL 16. Java et C++ retirés une fois la parité prouvée. |
+| Règle de contenu | Aucun prix, client ni référence inventés. Les paiements réels restent désactivés. |
 
 ## Ce que contient le dépôt aujourd'hui
 
@@ -37,15 +35,12 @@ L'IA propose, les règles décident, l'humain valide. SOLOB devient la plateform
 | solob-ai | Python · PyTorch CPU | 2 486 lignes | Corpus langues africaines, tokeniseur, entraînement, évaluation | Garder hors démo |
 | solob-local-rs | Rust · candle | 271 lignes | Serveur d'inférence du modèle SOLOB (petit modèle, réponses marquées expérimentales) | Fournisseur optionnel |
 | db/migrations | SQL PostgreSQL 16 | 11 migrations | 30 tables, RLS par espace, recherche plein texte français, consentements | Garder, ajouter |
-| polyglot/ops | Bash · Python | 9 scripts | Sauvegarde chiffrée, restauration testée, release, rollback, watchdog, alertes | Adapter à Vultr |
+| deploy/vultr | Bash · Python | 9 scripts | Sauvegarde chiffrée, restauration testée, release, rollback, watchdog, alertes | Adapter à Vultr |
 | archive/legacy-nextjs | TypeScript | archivé | Ancienne version, encore testée dans la CI | Sortir de la CI |
 
-- PR #12 → #16 : chaîne de 5 PR empilées (démo publique, durcissement, stories Must, devis, écran annotatrice), toutes ouvertes. Non fusionnées.
-- PR #17 : site public « Nuit » (accueil, Studio, Staffing, Core, Trading, Telegram, contact), ouverte vers main. Non fusionnée.
-- Branche staging/integration-nuit-wave4 : fusion locale #17 + vague 4, 12 commits au-dessus de main, présente seulement sur la machine de travail. Non poussée. *(Ce constat date du document. La branche a ensuite été poussée et la PR #18 y a été fusionnée.)*
-- CI GitHub Actions : jobs Rust et Python contre PostgreSQL 16 ; deux jobs portent encore sur l'archive Next.js.
-
-Le socle de sécurité et le schéma de données sont solides et réutilisables. Ce qui manque pour le défi Vultr : un moteur de workflows multi-étapes, les domaines Finance, Support et Achats, une interface produit (tableau de bord, boîte d'approbation, suivi d'exécution) et un vrai déploiement Vultr.
+- Les PR #12 à #17 ne sont pas modifiées. Le travail courant part de `staging/integration-nuit-wave4`, qui est poussée. Les PR #18, #19 et #20 y sont fusionnées.
+- Le code actif est sous `apps/` (gateway, flow, school, business, grading) et `ml/` (solob-ai, solob-local). L'archive Next.js n'est plus dans la CI.
+- Ce qui reste à aligner sur ce document : noms de tables, YAML comme seule définition, RLS par organisation, portage de Java et du correcteur, client d'inférence Vultr, métriques et centre de commande, fichiers de déploiement. Rien n'est déployé.
 
 ## Concept produit
 
@@ -321,10 +316,10 @@ Ce qu'elle coûte :
 
 | Ressource Vultr | Usage | Coût indiqué par Vultr | Phase |
 |---|---|---|---|
-| Cloud Compute, Paris, Ubuntu 24.04, 2 vCPU / 4 Go | Toute l'application en Docker Compose | environ 20 $/mois | Hackathon |
-| Object Storage (compatible S3) | Documents, fichiers livrés, sauvegardes chiffrées | 18 $/mois de base | Hackathon |
-| Serverless Inference | Rédaction, extraction, embeddings, transcription | À l'usage ; deux modèles gratuits limités à 30 requêtes/min | Hackathon |
-| Firewall + VPC | Seuls 443 (depuis Cloudflare) et SSH (IP admin) ouverts | Inclus | Hackathon |
+| Cloud Compute, Paris, Ubuntu 24.04, 2 vCPU / 4 Go | Toute l'application en Docker Compose | environ 20 $/mois | Cible |
+| Object Storage (compatible S3) | Documents, fichiers livrés, sauvegardes chiffrées | 18 $/mois de base | Cible |
+| Serverless Inference | Rédaction, extraction, embeddings, transcription | À l'usage | Cible |
+| Firewall + VPC | Seuls 443 (depuis Cloudflare) et SSH (IP admin) ouverts | Inclus | Cible |
 | Managed PostgreSQL | Base gérée avec sauvegardes et bascule | Prix à vérifier dans la console | Après |
 | Load Balancer + 2e VM | Haute disponibilité de l'application | 10 $/mois le répartiteur | Après |
 | Kubernetes (VKE) | Seulement si le trafic le justifie ; plan de contrôle gratuit | Prix des nœuds | Plus tard |
@@ -383,7 +378,7 @@ solob/
 └─ .github/workflows/   ci.yml, deploy.yml
 ```
 
-Le dépôt actuel garde les dossiers `polyglot/gateway-rust` et `polyglot/flow-python` plutôt que `apps/`. Les rôles sont les mêmes.
+Le dépôt actuel garde les dossiers `apps/gateway` et `apps/flow` plutôt que `apps/`. Les rôles sont les mêmes.
 
 ## Scénario de la vidéo de démo
 
@@ -426,29 +421,24 @@ sequenceDiagram
 | 4. Vultr | J17 – J19 | VM, Object Storage, domaine, CI/CD, sauvegardes, durcissement, test de charge léger | URL publique stable |
 | 5. Soumission | J20 – J21 | Vidéo, README, ARCHITECTURE.md, USE-CASES.md, gel du code | Dossier soumis |
 
-Les jours sont relatifs au démarrage ; ils seront recalés dès que la date limite du hackathon est connue. Si le délai est plus court, on coupe Support et Achats en écrans de lecture et on garde les trois flux phares complets.
+Les jours du tableau sont un ordre de travail, pas une date de concours. Support et Achats restent plus courts que Ventes, Staffing et Finance.
 
 ## Risques
 
 | Risque | Effet | Parade |
 |---|---|---|
-| Édition du hackathon incertaine : celle trouvée (Agent Rush) s'est terminée le 8 novembre 2026 | Mauvaise date ou mauvais règlement | Confirmer l'édition et la date limite avant J1 |
 | Périmètre trop large (5 domaines) | Rien de fini | 3 flux complets, 2 courts |
-| PR empilées non fusionnées et branche non poussée | Perte de travail, conflits | Fusionner ou geler avant la reconstruction |
 | 4 Go de mémoire | Lenteurs ou arrêts | Images construites en CI, limites mémoire, swap ; passage à 8 Go si besoin |
 | Qualité de l'IA en langues africaines | Textes faibles | Relecture humaine obligatoire, affichée comme une force |
 | Crédit Vultr qui expire | Coupure | Vérifier la date ; coût mensuel faible |
 | Envois réels par erreur | Messages vers de vraies personnes | Boîte d'envoi en mode démo par défaut |
 | Domaine .online pas encore branché | Pas d'URL propre | Nom exact à fournir ; adresse IP en secours |
 
-## Questions pour Koami
+## Décisions du propriétaire
 
-1. Quelle est l'édition exacte du hackathon et sa date limite ? Celle que j'ai trouvée en ligne est terminée depuis le 8 novembre 2026.
-2. Le nom « SOLOB Flow » te convient-il, ou préfères-tu garder SOLOB+ ?
-3. D'accord pour retirer Java et C++ de la nouvelle version (option A) ?
-4. D'accord pour un peu de JavaScript auto-hébergé dans l'interface (boîte d'approbation, suivi en direct) ?
-5. On fusionne d'abord les PR #12 à #17 dans main, ou on repart de main et on reprend seulement ce qui sert ?
-6. Les seuils d'approbation en francs CFA (paiements, achats) : quelles valeurs veux-tu ?
-7. Le nom exact du domaine .online et l'adresse IP de la VM Vultr une fois créée.
-
-La question 6 a reçu une réponse plus récente : il n'y a pas de seuil. Toute somme, quelle que soit sa taille, est approuvée par le rôle Comptabilité et Finance. Les montants sont d'abord en dollars des États-Unis, avec une colonne de devise pour ajouter le franc CFA plus tard.
+1. SOLOB+ n'est pas un hackathon. Le nom de travail « SOLOB Flow » désigne le moteur, pas un produit séparé.
+2. Java et C++ quittent la pile une fois la parité prouvée. Python est le premier choix ; Rust remplace Python si la latence, le débit ou la justesse ne suivent pas.
+3. Un peu de JavaScript auto-hébergé est accepté (boîte d'approbation, suivi). La CSP reste `script-src 'self'`.
+4. Les PR #12 à #17 ne sont pas touchées. Le travail part de `staging/integration-nuit-wave4`.
+5. Il n'y a pas de seuil de montant. Toute somme est approuvée par Comptabilité et Finance. La devise de départ est le dollar. Qui peut saisir le montant n'est pas tranché : la comptabilité et un administrateur saisissent, seule la comptabilité approuve.
+6. Le domaine `.online` et l'adresse de la VM ne sont pas encore fournis. Les fichiers de déploiement gardent des emplacements vides. Rien n'est déployé.

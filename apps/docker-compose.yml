@@ -1,0 +1,135 @@
+# Local topology only — NOT DEPLOYED. Secrets come from an untracked .env file
+# (POSTGRES_PASSWORD, SESSION_SECRET, SERVICE_SECRET >= 32 chars); nothing secret is committed.
+# Usage: docker compose --env-file .env up --build --wait   (gateway on http://127.0.0.1:8100)
+# Smoke test / demo seed: see docs/SMOKE.md (adds docker-compose.smoke.yml, non-production).
+x-common: &common
+  restart: unless-stopped
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  networks: [internal]
+x-db-url: &db_url postgres://solob:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/solob
+services:
+  postgres:
+    image: postgres:16@sha256:1beaa3084eee2676f20a9cd9928f0bf2c5bf674f8e49f81017912183d377c61c
+    environment:
+      POSTGRES_USER: solob
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: solob
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD-SHELL","pg_isready -U solob"], interval: 5s, retries: 20}
+    networks: [internal]
+  migrate:   # one-shot: applies db/migrations/0*.sql (additive, idempotent, advisory-locked) then exits
+    <<: *common
+    restart: "no"
+    image: solob-plus/gateway:local
+    build: {context: .., dockerfile: apps/gateway/Dockerfile}
+    command: ["migrate"]
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: *db_url
+      SESSION_SECRET: ${SESSION_SECRET:?set in .env}
+      SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
+    healthcheck: {disable: true}
+    depends_on: {postgres: {condition: service_healthy}}
+  gateway:   # Rust: auth, sessions, CSRF, RBAC, rate limit, admin, UI, reverse proxy
+    <<: *common
+    image: solob-plus/gateway:local
+    build: {context: .., dockerfile: apps/gateway/Dockerfile}
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: *db_url
+      SESSION_SECRET: ${SESSION_SECRET:?set in .env}
+      SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
+      SCHOOL_SERVICE_URL: http://school:8101
+      BUSINESS_SERVICE_URL: http://business:8102
+      FLOW_SERVICE_URL: http://flow:8103
+      BIND_ADDR: 0.0.0.0:8100
+      PAYMENT_PROVIDER: disabled
+    ports: ["127.0.0.1:8100:8100"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      school: {condition: service_healthy}
+      business: {condition: service_healthy}
+      flow: {condition: service_healthy}
+  school:    # Python FastAPI + C++ grader — internal only
+    <<: *common
+    image: solob-plus/school:local
+    build: {context: ., dockerfile: school/Dockerfile}
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: *db_url
+      SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
+      # Fournisseur expérimental solob-local : DÉSACTIVÉ par défaut (mode démo). Voir le profil « solob-local » ci-dessous.
+      SOLOB_LOCAL_ENABLED: ${SOLOB_LOCAL_ENABLED:-0}
+      SOLOB_LOCAL_URL: ${SOLOB_LOCAL_URL:-}
+    volumes: [storage:/data/storage]
+    tmpfs: [/tmp]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+  solob-local:  # EXPÉRIMENTAL, profil désactivé par défaut : docker compose --profile solob-local up
+    # Partage l'espace réseau de « school » : écoute 127.0.0.1:8300, joignable UNIQUEMENT par school (boucle locale),
+    # jamais publié sur l'hôte. Activer côté School : SOLOB_LOCAL_ENABLED=1 SOLOB_LOCAL_URL=http://127.0.0.1:8300/generate
+    profiles: ["solob-local"]
+    image: solob-plus/solob-local:local
+    build: {context: .., dockerfile: ml/solob-local/Dockerfile}
+    restart: unless-stopped
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    network_mode: "service:school"
+    environment:
+      SOLOB_LOCAL_SERVE: "1"
+      SOLOB_LOCAL_BIND: 127.0.0.1:8300
+      SOLOB_LOCAL_MODEL_DIR: /models
+    volumes: ["${SOLOB_LOCAL_MODEL_HOST_DIR:-../ml/solob-ai/artifacts/solob-local/promoted}:/models:ro"]
+    mem_limit: 1g
+    cpus: 2
+    depends_on: {school: {condition: service_started}}
+  business:  # Java 21 — internal only
+    <<: *common
+    image: solob-plus/business:local
+    build: ./business
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: *db_url
+      SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
+      PAYMENT_PROVIDER: disabled
+    volumes: [storage:/data/storage]
+    tmpfs: [/tmp]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+  flow:      # Python workflow engine — internal only
+    <<: *common
+    image: solob-plus/flow:local
+    build: {context: ., dockerfile: flow/Dockerfile}
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: *db_url
+      SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
+      GRADER_BIN: /usr/local/bin/solob-grade
+      FLOW_WORKER: "0"
+      MAIL_TRANSPORT: ${MAIL_TRANSPORT:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+    tmpfs: [/tmp]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+  flow-worker: # same image, no published port: steps, timers, outbox
+    <<: *common
+    image: solob-plus/flow:local
+    command: ["python", "-m", "solob_flow.worker"]
+    healthcheck:
+      disable: true
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: *db_url
+      SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
+      GRADER_BIN: /usr/local/bin/solob-grade
+      FLOW_WORKER: "1"
+      MAIL_TRANSPORT: ${MAIL_TRANSPORT:-}
+    tmpfs: [/tmp]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+networks:
+  internal: {}
+volumes:
+  pgdata: {}
+  storage: {}

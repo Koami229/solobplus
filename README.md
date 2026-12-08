@@ -47,7 +47,7 @@ A talent applies on `/staffing/candidater`. Flow assigns a School language check
 ## Quick start
 
 ```bash
-cd polyglot
+cd apps
 printf '%s\n' "POSTGRES_PASSWORD=$(openssl rand -hex 24)" "SESSION_SECRET=$(openssl rand -hex 32)" "SERVICE_SECRET=$(openssl rand -hex 32)" "APP_ENV=development" > .env
 docker compose --env-file .env up --build --wait
 ```

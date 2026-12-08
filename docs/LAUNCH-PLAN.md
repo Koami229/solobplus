@@ -39,7 +39,7 @@ Point d'attention : `main` contient encore l'application Next.js/TypeScript d'or
 
 ## Phase B — Finir le polyglotte
 - **Objectif :** les services gateway-rust, school-python, business-java, grading-cpp et solob-ai se construisent en Docker, passent leurs tests en CI et démarrent avec une graine (seed).
-- **Fichiers :** `polyglot/*/Dockerfile` (multi-étapes, non-root), `polyglot/docker-compose.yml`, `db/migrations` (additif), `scripts/seed` (Python), workflow matrice CI (cargo test, pytest, mvn test, ctest) avec un service PostgreSQL 16.
+- **Fichiers :** `apps/*/Dockerfile` (multi-étapes, non-root), `apps/docker-compose.yml`, `db/migrations` (additif), `scripts/seed` (Python), workflow matrice CI (cargo test, pytest, mvn test, ctest) avec un service PostgreSQL 16.
 - **Choix du fournisseur d'IA « live » :** garder le mode démo par défaut. Options :
   - API externe gratuite à quotas, à valider côté conditions et données personnelles ;
   - solob-local (phase E).
@@ -74,7 +74,7 @@ Point d'attention : `main` contient encore l'application Next.js/TypeScript d'or
 - **Approbation :** texte de consentement, licence, règles de modération, recrutement des validateurs.
 
 ## Phase D — Boucle de réentraînement avec garde-fou benchmark
-- **Statut :** implémentée sur `launch/phase-d-retraining` (voir `polyglot/solob-ai/docs/PHASE-D-RETRAINING.md`). Fumée CPU seulement ; aucun entraînement massif, rien de déployé.
+- **Statut :** implémentée sur `launch/phase-d-retraining` (voir `ml/solob-ai/docs/PHASE-D-RETRAINING.md`). Fumée CPU seulement ; aucun entraînement massif, rien de déployé.
 - **Objectif :** réentraînement périodique sur les données validées. Un modèle n'est promu que s'il ne régresse sur aucune langue.
 - **Règle :** BPC sur le held-out commun figé, ne dégrade aucune langue de plus de 0,02, et améliore la moyenne par langue. Benchmark brouillon NON PUBLIABLE tant qu'il n'est pas validé humainement. Ablations A0–A6 d'abord (voir `NEXT-TRAINING-PLAN.md`).
 - **Fichiers :** `solob_ai/pipeline/retrain.py`, `promote.py`, manifeste sha256 de chaque modèle, `configs/`.
@@ -86,7 +86,7 @@ Point d'attention : `main` contient encore l'application Next.js/TypeScript d'or
 ## Phase E — Serveur d'inférence solob-local (Rust ou C++)
 - **Objectif :** exposer `POST /generate` en local (127.0.0.1), attendu par `local_provider.py`.
 - **Choix :** Rust (axum + candle) ou C++ (export ONNX / ggml). Recommandation : Rust, déjà utilisé par la passerelle.
-- **Fichiers :** `polyglot/solob-local-rs/` et `tools/export_weights.py` (vers safetensors).
+- **Fichiers :** `ml/solob-local/` et `tools/export_weights.py` (vers safetensors).
 - **Statut (2026-11-02, branche `launch/phase-e-solob-local`) :** implémenté — Rust/axum/candle CPU, boucle locale,
   désactivé par défaut, limites + délai, journaux sans contenu, healthcheck, Dockerfile distroless non-root,
   profil compose `solob-local` optionnel. Parité vérifiée localement : smoke-d1 |Δlogits| max = 1,34e-5

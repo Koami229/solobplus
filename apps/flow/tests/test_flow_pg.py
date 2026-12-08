@@ -1,0 +1,216 @@
+"""The staffing flow against PostgreSQL 16 and the School grader."""
+import os
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from solob_flow.app import create_app
+from solob_flow.errors import FlowError
+from solob_flow.handlers import new_id
+from solob_flow.service import connect, decide_human, set_amount, start_inquiry, submit_test
+
+pytestmark = pytest.mark.skipif(not os.environ.get("TEST_DATABASE_ADMIN_URL"), reason="TEST_DATABASE_ADMIN_URL unset")
+SECRET = "t" * 40
+GRADER = Path(__file__).resolve().parents[2] / "grading" / "build" / "solob-grade"
+
+
+def passing(code: str) -> dict:
+    return {
+        "q1": f"Je confirme la langue {code} pour le controle de cette candidature SOLOB aujourd'hui.",
+        "q2": "Le moteur school corrige ce controle automatique de la candidature de staffing.",
+    }
+
+
+def add_inquiry(conn, email, languages, name="Kofi Mensah"):
+    iid = "inq_" + os.urandom(4).hex()
+    conn.execute(
+        """INSERT INTO public_inquiries
+           (id, kind, service, full_name, email, organization, availability, skills, languages, message)
+           VALUES (%s,'talent','staffing',%s,%s,'Cotonou','plein','Relecture',%s,'Candidature de test pour le flux.')""",
+        (iid, name, email, languages),
+    )
+    return iid
+
+
+def reviewer(conn, email):
+    uid = new_id("usr")
+    conn.execute(
+        """INSERT INTO users (id, email, password_hash, full_name, role, pillar)
+           VALUES (%s,%s,'x','Revue Humaine','reviewer','business')""",
+        (uid, email),
+    )
+    return {"id": uid, "role": "reviewer", "email": email}
+
+
+def finance(conn, email):
+    uid = new_id("usr")
+    conn.execute(
+        """INSERT INTO users (id, email, password_hash, full_name, role, pillar)
+           VALUES (%s,%s,'x','Compta','finance','core')""",
+        (uid, email),
+    )
+    return {"id": uid, "role": "finance", "email": email}
+
+
+def admin(conn, email):
+    uid = new_id("usr")
+    conn.execute(
+        """INSERT INTO users (id, email, password_hash, full_name, role, pillar)
+           VALUES (%s,%s,'x','Admin','admin','core')""",
+        (uid, email),
+    )
+    return {"id": uid, "role": "admin", "email": email}
+
+
+def tasks_for(conn, instance_id: str) -> int:
+    uid = conn.execute("SELECT context->>'talent_user_id' AS u FROM flow_instances WHERE id=%s", (instance_id,)).fetchone()["u"]
+    if not uid:
+        return 0
+    return conn.execute("SELECT COUNT(*) AS n FROM business_tasks WHERE assigned_contributor_id=%s", (uid,)).fetchone()["n"]
+
+
+def test_refusal_keeps_the_person_off_a_mission_and_states_the_reason(db_url):
+    with connect(db_url) as conn:
+        iid = add_inquiry(conn, "kofi.flow@example.org", "fon")
+        token = "t" * 40
+        first = start_inquiry(conn, iid, token)
+        again = start_inquiry(conn, iid, token)
+        assert first["instanceId"] == again["instanceId"]
+        assert first["step"] == "await_test"
+        assert conn.execute("SELECT COUNT(*) AS n FROM flow_instances WHERE subject_id=%s", (iid,)).fetchone()["n"] == 1
+        assert conn.execute("SELECT value_text FROM flow_config WHERE key='approval.amount.staffing_mission_xof'").fetchone()["value_text"] is None
+        for key in ("approval.amount.procurement_xof", "approval.amount.finance_payout_xof"):
+            assert conn.execute("SELECT value_text FROM flow_config WHERE key=%s", (key,)).fetchone()["value_text"] is None
+        inst = first["instanceId"]
+        scored = submit_test(conn, inst, token, {"q1": "non", "q2": "non"})
+        assert scored["languageVerified"] is False
+        assert scored["step"] == "await_test"
+        assert scored["attemptsRemaining"] == 1
+        assert conn.execute("SELECT COUNT(*) AS n FROM flow_attempts WHERE instance_id=%s", (inst,)).fetchone()["n"] == 1
+        actor = reviewer(conn, "revue.flow@example.org")
+        with pytest.raises(FlowError) as caught:
+            decide_human(conn, inst, "approve", "", actor)
+        assert caught.value.code == "NOT_WAITING_HUMAN"
+        assert tasks_for(conn, inst) == 0
+        again = submit_test(conn, inst, token, {"q1": "non", "q2": "non"})
+        assert again["status"] == "rejected"
+        assert again["attemptsUsed"] == 2
+        note = conn.execute(
+            """SELECT n.message FROM notifications n
+               JOIN users u ON u.id=n.user_id
+               WHERE u.email='kofi.flow@example.org' AND n.category='APPLICATION_REJECTED'"""
+        ).fetchone()
+        assert "deux tentatives" in note["message"]
+        assert tasks_for(conn, inst) == 0
+
+
+def test_passing_check_then_approval_creates_one_internal_mission_without_an_amount(db_url):
+    assert GRADER.is_file(), "solob-grade manquant : cmake -S apps/grading -B apps/grading/build -G Ninja && cmake --build apps/grading/build --target solob-grade"
+    with connect(db_url) as conn:
+        iid = add_inquiry(conn, "ama.flow@example.org", "Français, fon", "Ama K")
+        token = "u" * 40
+        started = start_inquiry(conn, iid, token)
+        assert started["step"] == "await_test"
+        inst = started["instanceId"]
+        code = conn.execute("SELECT context->>'language_code' AS c FROM flow_instances WHERE id=%s", (inst,)).fetchone()["c"]
+        assert code == "fra"
+        scored = submit_test(conn, inst, token, passing(code))
+        assert scored["step"] == "human_review" and scored["languageVerified"] is True
+        ctx = conn.execute("SELECT context FROM flow_instances WHERE id=%s", (inst,)).fetchone()["context"]
+        assert "answers" not in ctx
+        actor = reviewer(conn, "revue2.flow@example.org")
+        held = decide_human(conn, inst, "approve", "", actor)
+        assert held["step"] == "finance_amount"
+        assert held["status"] == "waiting_human"
+        assert tasks_for(conn, inst) == 0
+        boss = admin(conn, "admin.flow@example.org")
+        with pytest.raises(FlowError) as denied:
+            decide_human(conn, inst, "approve", "", boss)
+        assert denied.value.code == "FINANCE_ROLE_REQUIRED"
+        set_amount(conn, inst, 1500, boss)
+        payer = finance(conn, "finance.flow@example.org")
+        decided = decide_human(conn, inst, "approve", "", payer)
+        again = decide_human(conn, inst, "approve", "", payer)
+        assert decided["status"] == "completed"
+        assert again["taskId"] == decided["taskId"]
+        assert tasks_for(conn, inst) == 1
+        task = conn.execute("SELECT * FROM business_tasks WHERE id=%s", (decided["taskId"],)).fetchone()
+        assert task["status"] == "ASSIGNED" and task["language_code"] == "fra"
+        assert task["compensation_cents"] == 1500 and task["currency"] == "USD"
+        comp = conn.execute(
+            "SELECT amount_cents, provider_mode, currency, approved_by_user_id FROM compensation_records WHERE task_id=%s",
+            (task["id"],),
+        ).fetchone()
+        assert comp["amount_cents"] == 1500 and comp["provider_mode"] == "DISABLED_NO_LIVE_TRANSFER"
+        assert comp["currency"] == "USD" and comp["approved_by_user_id"] == payer["id"]
+        ctx = conn.execute("SELECT context FROM flow_instances WHERE id=%s", (inst,)).fetchone()["context"]
+        assert ctx["currency"] == "USD" and ctx["finance_approved_by"] == payer["id"]
+        for key in (
+            "approval.amount.staffing_mission_xof",
+            "approval.amount.staffing_mission_usd",
+            "approval.amount.sales_proposal_usd",
+            "approval.amount.expense_usd",
+        ):
+            assert conn.execute("SELECT value_text FROM flow_config WHERE key=%s", (key,)).fetchone()["value_text"] is None
+        assert conn.execute(
+            "SELECT passed FROM talent_assessments WHERE talent_user_id=%s AND language_code='fra'",
+            (ctx["talent_user_id"],),
+        ).fetchone()["passed"] is True
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM school_exercise_submissions WHERE student_user_id=%s",
+            (ctx["talent_user_id"],),
+        ).fetchone()["n"] == 1
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM flow_jobs WHERE instance_id=%s AND status<>'done'",
+            (inst,),
+        ).fetchone()["n"] == 0
+
+
+def test_account_conflict_cannot_be_assigned(db_url):
+    with connect(db_url) as conn:
+        conn.execute(
+            """INSERT INTO users (id, email, password_hash, full_name, role, pillar)
+               VALUES ('usr_student_flow','student.flow@example.org','x','Eleve','student','school')"""
+        )
+        iid = add_inquiry(conn, "student.flow@example.org", "fon", "Eleve")
+        started = start_inquiry(conn, iid, "v" * 40)
+        assert started["step"] == "human_review"
+        actor = reviewer(conn, "revue3.flow@example.org")
+        with pytest.raises(FlowError) as caught:
+            decide_human(conn, started["instanceId"], "approve", "", actor)
+        assert caught.value.code == "UNVERIFIED_LANGUAGE_PROFICIENCY"
+        assert tasks_for(conn, started["instanceId"]) == 0
+
+
+def test_http_requires_the_service_secret_and_start_is_idempotent(db_url):
+    client = TestClient(create_app(db_url, SECRET, start_worker=False))
+    assert client.get("/health").json()["service"] == "solob-flow"
+    assert client.post("/v1/inquiries/nope/start", json={"accessToken": "t" * 40}).status_code == 401
+    with connect(db_url) as conn:
+        iid = add_inquiry(conn, "api.flow@example.org", "yor")
+    headers = {"x-solob-service-secret": SECRET}
+    body = {"accessToken": "w" * 48}
+    first = client.post(f"/v1/inquiries/{iid}/start", json=body, headers=headers)
+    second = client.post(f"/v1/inquiries/{iid}/start", json=body, headers=headers)
+    assert first.status_code == 200, first.text
+    assert first.json()["instanceId"] == second.json()["instanceId"]
+    assert first.json()["step"] == "await_test"
+
+
+def test_a_failed_grader_does_not_verify_the_language_and_a_retry_can(db_url, monkeypatch):
+    assert GRADER.is_file(), "solob-grade manquant"
+    with connect(db_url) as conn:
+        iid = add_inquiry(conn, "retry.flow@example.org", "wol")
+        token = "z" * 40
+        started = start_inquiry(conn, iid, token)
+        monkeypatch.setenv("GRADER_BIN", "/bin/false")
+        with pytest.raises(FlowError):
+            submit_test(conn, started["instanceId"], token, passing("wol"))
+        assert conn.execute(
+            "SELECT current_step FROM flow_instances WHERE id=%s",
+            (started["instanceId"],),
+        ).fetchone()["current_step"] == "record_result"
+        monkeypatch.setenv("GRADER_BIN", str(GRADER))
+        scored = submit_test(conn, started["instanceId"], token, passing("wol"))
+        assert scored["languageVerified"] is True
