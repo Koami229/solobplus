@@ -64,11 +64,14 @@ async fn thresholds_stay_unset_and_pages_keep_a_strict_csp() {
     let Some(pool) = fresh_db().await else { return };
     let nulls: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM flow_config WHERE value_text IS NULL AND key LIKE 'approval.amount.%'")
         .fetch_one(&pool).await.unwrap();
-    assert_eq!(nulls, 3);
+    assert_eq!(nulls, 6);
+    let currency: String = sqlx::query_scalar("SELECT value_text FROM flow_config WHERE key='amounts.currency'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(currency, "USD");
     sqlx::raw_sql(seed_sql()).execute(&pool).await.unwrap();
     let token = "ab".repeat(20);
     let hash = crypto::sha256_hex(&token);
-    sqlx::query("INSERT INTO flow_access_tokens (instance_id, token_hash, expires_at) VALUES ('flw_wait', $1, now() + interval '1 day')")
+    sqlx::query("INSERT INTO flow_access_sessions (id, instance_id, email, token_hash, expires_at) VALUES ('fas_ui', 'flw_wait', 'ama.ui@example.org', $1, now() + interval '1 day')")
         .bind(hash).execute(&pool).await.unwrap();
 
     let r = router(&pool);
@@ -90,7 +93,9 @@ async fn thresholds_stay_unset_and_pages_keep_a_strict_csp() {
     assert!(!inbox.contains("onclick"));
     assert_eq!(inbox.matches("<script").count(), 1);
     assert!(csp.unwrap().contains("script-src 'self'"));
-    assert!(inbox.contains("francs CFA"));
+    assert!(inbox.contains("Comptabilité"));
+    assert!(inbox.contains("USD"));
+    assert!(!inbox.contains("francs CFA"));
     assert!(!inbox.contains("FCFA"));
     for banned in ["Sofitel", "€", "$"] {
         assert!(!inbox.contains(banned), "{banned}");
@@ -109,7 +114,7 @@ async fn thresholds_stay_unset_and_pages_keep_a_strict_csp() {
     assert_eq!(st, StatusCode::FORBIDDEN, "{denied}");
 
     let (st, status_page, _) = send(&r, Request::get("/staffing/suivi").header("host", "app.test")
-        .header("cookie", format!("solob_flow={token}")).body(Body::empty()).unwrap()).await;
+        .header("cookie", format!("solob_flow_session={token}")).body(Body::empty()).unwrap()).await;
     assert_eq!(st, StatusCode::OK, "{status_page}");
     assert!(status_page.contains("Écrivez une phrase de contrôle."));
     assert!(status_page.contains("src=\"/static/flow.js\""));
@@ -117,7 +122,8 @@ async fn thresholds_stay_unset_and_pages_keep_a_strict_csp() {
 
     let (st, bare, _) = send(&r, Request::get("/staffing/suivi").header("host", "app.test").body(Body::empty()).unwrap()).await;
     assert_eq!(st, StatusCode::OK);
-    assert!(bare.contains("Code de suivi"));
+    assert!(bare.contains("usage unique"));
+    assert!(bare.contains("name=\"email\""));
     assert!(!bare.contains("Écrivez une phrase"));
 
     let csrf = ck.split("solob_csrf=").nth(1).unwrap();

@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field
 
 from .config import resolve_service_secret, service_secret_from_env
 from .errors import FlowError
+from .access import GENERIC_REQUEST, redeem_code, request_code
+from .mailer import mailer_from_env
 from .service import apply_command, connect, start_inquiry
 from . import worker
 
@@ -17,7 +19,7 @@ REVIEW_ROLES = {"reviewer", "operator", "admin"}
 
 
 class StartIn(BaseModel):
-    accessToken: str = Field(min_length=20, max_length=200)
+    accessToken: Optional[str] = Field(default=None, min_length=20, max_length=200)
 
 
 class CommandIn(BaseModel):
@@ -27,6 +29,13 @@ class CommandIn(BaseModel):
     reason: Optional[str] = None
     answers: Optional[dict] = None
     idempotencyKey: Optional[str] = None
+    amountCents: Optional[int] = None
+
+
+class AccessIn(BaseModel):
+    email: str = ""
+    code: str = ""
+    clientKey: str = ""
 
 
 def create_app(database_url: Optional[str] = None, service_secret: Optional[str] = None, start_worker: Optional[bool] = None) -> FastAPI:
@@ -68,7 +77,7 @@ def create_app(database_url: Optional[str] = None, service_secret: Optional[str]
         authorized(x_solob_service_secret)
         actor = None
         if x_solob_user_id:
-            if x_solob_user_role not in REVIEW_ROLES | {"contributor", "student", "teacher", "org_client"}:
+            if x_solob_user_role not in REVIEW_ROLES | {"contributor", "student", "teacher", "org_client", "finance"}:
                 raise FlowError(403, "FORBIDDEN_ROLE", "Rôle inconnu.")
             actor = {"id": x_solob_user_id, "role": x_solob_user_role, "email": x_solob_user_email}
         with connect(db_url) as conn:
@@ -81,8 +90,28 @@ def create_app(database_url: Optional[str] = None, service_secret: Optional[str]
                 reason=body.reason,
                 answers=body.answers,
                 idempotency_key=body.idempotencyKey,
+                amount_cents=body.amountCents,
             )
         return JSONResponse(payload, status_code=status)
+
+    @app.post("/v1/access/request")
+    def access_request(body: AccessIn, x_solob_service_secret: str = Header(default="")):
+        authorized(x_solob_service_secret)
+        try:
+            mailer = mailer_from_env()
+        except RuntimeError:
+            return {"ok": True, "message": GENERIC_REQUEST}
+        with connect(db_url) as conn:
+            try:
+                return request_code(conn, body.email, body.clientKey or "unknown", mailer)
+            except RuntimeError:
+                return {"ok": True, "message": GENERIC_REQUEST}
+
+    @app.post("/v1/access/redeem")
+    def access_redeem(body: AccessIn, x_solob_service_secret: str = Header(default="")):
+        authorized(x_solob_service_secret)
+        with connect(db_url) as conn:
+            return redeem_code(conn, body.email, body.code, body.clientKey or "unknown")
 
     run_worker = start_worker if start_worker is not None else os.environ.get("APP_ENV", "").lower() != "test"
     if run_worker:

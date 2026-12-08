@@ -47,6 +47,7 @@
         var box = form.querySelector("[data-flow-result]");
         var message = (res.body && (res.body.message || res.body.summary)) || "";
         if (box) box.textContent = message;
+        if (res.ok && res.body && res.body.reload) { location.reload(); return; }
         if (res.ok && res.body && res.body.summary) text("flow-live", res.body.summary);
         if (res.ok) {
           var card = form.closest("[data-flow-card]");

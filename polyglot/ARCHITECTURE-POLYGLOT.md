@@ -142,6 +142,6 @@ de sous-processus par candidat coûterait plus cher que le calcul. Le C++ reste 
 
 ## 10. SOLOB Flow (Python)
 
-Le moteur est `polyglot/flow-python` (port interne 8103). Il partage PostgreSQL 16 avec la passerelle. La migration `db/migrations/012_flow_engine.sql` est additive. La passerelle reste le seul point d'entrée : `/staffing/suivi` et `/staffing/approbations`. Le script `/static/flow.js` est auto-hébergé ; la CSP reste `script-src 'self'`.
+Le moteur est `polyglot/flow-python` (port interne 8103). Il partage PostgreSQL 16 avec la passerelle. Les migrations `db/migrations/012_flow_engine.sql` et `013_staffing_finance_access.sql` sont additives. La passerelle reste le seul point d'entrée : `/staffing/suivi` et `/staffing/approbations`. Le script `/static/flow.js` est auto-hébergé ; la CSP reste `script-src 'self'`.
 
-Le premier flux, `staffing_language_mission`, enchaîne la candidature publique, un contrôle School noté par `solob-grade`, une garde « pas d'affectation sans langue vérifiée », puis une approbation humaine. Les seuils en francs CFA sont des lignes `flow_config` à valeur NULL. Le détail est dans `ARCHITECTURE.md` à la racine.
+Le flux `staffing_language_mission` (version 2) enchaîne la candidature publique, un contrôle School noté par `solob-grade` (deux tentatives, seuil existant 75), une garde « pas d'affectation sans langue vérifiée », une approbation humaine de la candidature, puis l'approbation du montant en dollars par le rôle `finance`. Aucun seuil de montant n'est lu. Le suivi public se fait par code à usage unique envoyé à l'adresse de la candidature. Le détail est dans `ARCHITECTURE.md` et dans `docs/ARCHITECTURE-SOLOB-FLOW.md`.

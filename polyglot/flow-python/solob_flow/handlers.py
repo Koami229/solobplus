@@ -5,8 +5,8 @@ import secrets
 
 from psycopg.types.json import Json
 
-from .definition import THRESHOLD_KEY, questions_for
-from .engine import Instance, amount_gate
+from .definition import MAX_LANGUAGE_ATTEMPTS, questions_for
+from .engine import Instance
 from .errors import FlowError
 from .grading import PASSING_PERCENT, grade
 from .language import parse_language
@@ -137,14 +137,7 @@ def score_language_test(conn, inst: Instance) -> dict:
     if existing:
         pct = float(existing["percentage"])
         passed = pct >= PASSING_PERCENT
-        return {
-            "_drop": ["answers"],
-            "submission_id": existing["id"],
-            "score": float(existing["score"]),
-            "max_score": float(existing["max_score"]),
-            "score_percent": pct,
-            "language_verified": passed,
-        }
+        return _attempt_outcome(conn, inst, passed, pct, float(existing["score"]), float(existing["max_score"]), existing["id"], None)
     answers_map = inst.context.get("answers") or {}
     answers = [str((answers_map.get(q["id"]) or "")).strip() for q in questions]
     result = grade(questions, answers, float(exercise["max_score"] or 20))
@@ -181,15 +174,39 @@ def score_language_test(conn, inst: Instance) -> dict:
         "SUCCESS",
         {"talentUserId": uid, "languageCode": code, "score": pct, "passingScore": PASSING_PERCENT, "passed": passed, "source": "school_grader"},
     )
-    return {
+    return _attempt_outcome(conn, inst, passed, pct, total, float(exercise["max_score"] or 20), sid, aid)
+
+
+def _attempt_outcome(conn, inst: Instance, passed: bool, pct: float, score: float, max_score: float, submission_id, assessment_id) -> dict:
+    used = int(inst.context.get("attempts_used") or 0) + 1
+    if used > MAX_LANGUAGE_ATTEMPTS:
+        raise FlowError(409, "NO_ATTEMPTS_LEFT", "Les deux tentatives de contrôle ont déjà été utilisées.")
+    conn.execute(
+        """INSERT INTO flow_attempts (id, instance_id, step, attempt_no, score_percent, passed)
+           VALUES (%s,%s,'language_test',%s,%s,%s)
+           ON CONFLICT (instance_id, step, attempt_no) DO NOTHING""",
+        (new_id("att"), inst.id, used, pct, passed),
+    )
+    history = list(inst.context.get("attempt_history") or [])
+    history.append({"attempt": used, "scorePercent": pct, "passed": passed})
+    out = {
         "_drop": ["answers"],
-        "submission_id": sid,
-        "assessment_id": aid,
-        "score": total,
-        "max_score": float(exercise["max_score"] or 20),
+        "submission_id": submission_id,
+        "score": score,
+        "max_score": max_score,
         "score_percent": pct,
-        "language_verified": passed,
+        "attempts_used": used,
+        "attempts_remaining": max(0, MAX_LANGUAGE_ATTEMPTS - used),
+        "attempt_history": history,
+        "language_verified": bool(passed or inst.context.get("language_verified")),
+        "test_assigned": False,
     }
+    if assessment_id:
+        out["assessment_id"] = assessment_id
+    if not passed and used >= MAX_LANGUAGE_ATTEMPTS:
+        out["decision"] = "reject"
+        out["decision_reason"] = "Le contrôle de langue n'a pas été réussi après deux tentatives."
+    return out
 
 
 def assign_mission(conn, inst: Instance) -> dict:
@@ -202,7 +219,12 @@ def assign_mission(conn, inst: Instance) -> dict:
         raise FlowError(409, "APPROVER_REQUIRED", "L'approbation n'est pas rattachée à un compte actif.")
     role = approver_row["role"]
     if inst.context.get("task_id"):
-        return {"task_id": inst.context["task_id"], "project_id": inst.context.get("project_id"), "amount_gate": inst.context.get("amount_gate")}
+        return {
+            "task_id": inst.context["task_id"],
+            "project_id": inst.context.get("project_id"),
+            "currency": inst.context.get("currency") or "USD",
+            "compensation_cents": inst.context.get("amount_cents"),
+        }
     verified = conn.execute(
         """SELECT 1 FROM talent_assessments
            WHERE talent_user_id=%s AND assessment_type='LANGUAGE_PROFICIENCY'
@@ -221,32 +243,41 @@ def assign_mission(conn, inst: Instance) -> dict:
             {"contributorUserId": uid, "requiredLanguage": code},
         )
         raise FlowError(409, "UNVERIFIED_LANGUAGE_PROFICIENCY", "La règle interdit d'affecter une mission sans langue vérifiée.")
-    raw = _threshold(conn)
-    gate = amount_gate(raw, 0)
-    if gate == "exceeds":
-        raise FlowError(409, "AMOUNT_THRESHOLD_EXCEEDED", "Le seuil configuré est dépassé. Aucune affectation n'est créée.")
+    finance_id = inst.context.get("finance_approved_by")
+    amount = inst.context.get("amount_cents")
+    currency = inst.context.get("currency") or "USD"
+    if finance_id is None or amount is None or currency != "USD":
+        raise FlowError(409, "FINANCE_APPROVAL_REQUIRED", "La comptabilité doit approuver le montant en dollars avant l'affectation.")
+    amount = int(amount)
+    if amount < 0:
+        raise FlowError(400, "INVALID_AMOUNT", "Le montant doit être un entier de cents positif ou nul, saisi par une personne.")
+    finance_row = conn.execute("SELECT id, role, is_active FROM users WHERE id=%s", (finance_id,)).fetchone()
+    if not finance_row or finance_row["role"] != "finance" or not finance_row["is_active"]:
+        raise FlowError(403, "FINANCE_ROLE_REQUIRED", "Seul le rôle Comptabilité et Finance peut approuver un montant.")
     org_id = "org_solob_staffing_internal"
     conn.execute(
         """INSERT INTO organizations (id, owner_user_id, name, country, industry, contact_email, billing_currency, verified)
-           VALUES (%s, %s, 'SOLOB Staffing', 'BJ', 'staffing', %s, 'XOF', FALSE)
+           VALUES (%s, %s, 'SOLOB Staffing', 'BJ', 'staffing', %s, 'USD', FALSE)
            ON CONFLICT (id) DO NOTHING""",
-        (org_id, approver, approver_row["email"]),
+        (org_id, finance_id, approver_row["email"]),
     )
     pid = new_id("prj")
     conn.execute(
         """INSERT INTO business_projects
            (id, organization_id, client_user_id, title, service_mode, service_category, status, description,
             deliverables_spec, acceptance_criteria, target_languages_json, budget_amount_cents, estimated_cost_cents, currency)
-           VALUES (%s,%s,%s,%s,'QUALIFIED_TALENT_PROVISION','TRANSLATION_LINGUISTIC_VALIDATION','IN_EXECUTION',%s,%s,%s,%s::jsonb,0,0,'XOF')""",
+           VALUES (%s,%s,%s,%s,'QUALIFIED_TALENT_PROVISION','TRANSLATION_LINGUISTIC_VALIDATION','IN_EXECUTION',%s,%s,%s,%s::jsonb,%s,%s,'USD')""",
         (
             pid,
             org_id,
             approver,
             f"Mission interne — {code}",
-            "Mission interne ouverte par SOLOB Flow après approbation humaine. Ce n'est pas une commande d'un client nommé. Aucun montant n'est configuré.",
+            "Mission interne SOLOB Staffing. Le montant a été saisi par une personne et approuvé par la comptabilité. Ce n'est pas une commande d'un client nommé.",
             "Présence de la personne sur la mission interne, pour la langue vérifiée.",
             "La langue du contrôle School est vérifiée et une personne a approuvé l'affectation.",
             json.dumps([code]),
+            amount,
+            amount,
         ),
     )
     team_id = new_id("tem")
@@ -263,7 +294,7 @@ def assign_mission(conn, inst: Instance) -> dict:
             team_id,
             pid,
             uid,
-            json.dumps({"source": "human_approval", "languageVerified": True, "amountGate": gate, "matchScore": "not_computed"}),
+            json.dumps({"source": "human_approval", "languageVerified": True, "financeApproved": True, "currency": "USD", "matchScore": "not_computed"}),
             approver,
         ),
     )
@@ -272,15 +303,16 @@ def assign_mission(conn, inst: Instance) -> dict:
         """INSERT INTO business_tasks
            (id, project_id, assigned_contributor_id, assigned_reviewer_id, title, instructions, language_code,
             status, compensation_cents, currency, created_by_user_id)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,'ASSIGNED',0,'XOF',%s)""",
+           VALUES (%s,%s,%s,%s,%s,%s,%s,'ASSIGNED',%s,'USD',%s)""",
         (
             task_id,
             pid,
             uid,
             approver,
             f"Mission interne ({code})",
-            "Mission interne de staffing. La langue a été contrôlée par le moteur School, puis une personne a approuvé. Aucun montant n'est configuré.",
+            "Mission interne de staffing. La langue a été contrôlée par le moteur School. Le montant en dollars a été approuvé par la comptabilité. Aucun virement n'est lancé.",
             code,
+            amount,
             approver,
         ),
     )
@@ -288,15 +320,15 @@ def assign_mission(conn, inst: Instance) -> dict:
     conn.execute(
         """INSERT INTO compensation_records
            (id, project_id, task_id, contributor_user_id, amount_cents, currency, payment_status, provider_mode, approved_by_user_id, audit_note)
-           VALUES (%s,%s,%s,%s,0,'XOF','PENDING','DISABLED_NO_LIVE_TRANSFER',%s,%s)""",
-        (comp_id, pid, task_id, uid, approver, "Aucun montant configuré. Seuil en francs CFA non défini ou non applicable. Aucun virement."),
+           VALUES (%s,%s,%s,%s,%s,'USD','PENDING','DISABLED_NO_LIVE_TRANSFER',%s,%s)""",
+        (comp_id, pid, task_id, uid, amount, finance_id, "Montant saisi par une personne et approuvé par Comptabilité et Finance. Aucun virement."),
     )
     _notify(
         conn,
         uid,
         "TASK_ASSIGNED",
         "Mission assignée",
-        f"Une mission interne vous est assignée pour la langue {code}. Aucun montant n'est configuré.",
+        f"Une mission interne vous est assignée pour la langue {code}. Le montant a été approuvé par la comptabilité. Aucun virement n'est lancé.",
     )
     _audit(
         conn,
@@ -306,17 +338,14 @@ def assign_mission(conn, inst: Instance) -> dict:
         "TASK",
         task_id,
         "SUCCESS",
-        {"projectId": pid, "assignedContributorId": uid, "languageCode": code, "compensationCents": 0, "amountGate": gate, "currency": "XOF"},
+        {"projectId": pid, "assignedContributorId": uid, "languageCode": code, "amountMinor": amount, "currency": "USD", "financeApprovedBy": finance_id},
     )
-    threshold = None if raw is None or str(raw).strip() == "" else str(raw).strip()
     return {
         "task_id": task_id,
         "project_id": pid,
         "compensation_id": comp_id,
-        "amount_gate": gate,
-        "threshold_xof": threshold,
-        "compensation_cents": 0,
-        "currency": "XOF",
+        "compensation_cents": amount,
+        "currency": "USD",
     }
 
 
@@ -327,13 +356,6 @@ def notify_rejection(conn, inst: Instance) -> dict:
         _notify(conn, uid, "APPLICATION_REJECTED", "Candidature non retenue", reason or "La candidature n'est pas retenue.")
         return {"notification_sent": True}
     return {"notification_sent": False, "notification_skipped": "no_talent_user"}
-
-
-def _threshold(conn) -> str | None:
-    row = conn.execute("SELECT value_text FROM flow_config WHERE key=%s", (THRESHOLD_KEY,)).fetchone()
-    if not row:
-        return None
-    return row["value_text"]
 
 
 def _notify(conn, user_id: str, category: str, title: str, message: str) -> None:

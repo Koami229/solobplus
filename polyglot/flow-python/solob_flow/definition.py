@@ -5,7 +5,7 @@ from .language import display_name
 
 STAFFING = Definition(
     key="staffing_language_mission",
-    version=1,
+    version=2,
     start="intake",
     steps={
         "intake": Step("intake", "system", "intake", (Transition("assign_test"),)),
@@ -16,13 +16,31 @@ STAFFING = Definition(
             (Transition("await_test", "has_language"), Transition("human_review")),
         ),
         "await_test": Step("await_test", "wait", None, (Transition("record_result"),)),
-        "record_result": Step("record_result", "system", "score_language_test", (Transition("human_review"),)),
+        "record_result": Step(
+            "record_result",
+            "system",
+            "score_language_test",
+            (
+                Transition("human_review", "language_passed"),
+                Transition("assign_test", "retake_available"),
+                Transition("notify_rejection"),
+            ),
+        ),
         "human_review": Step(
             "human_review",
             "human",
             None,
             (
-                Transition("assign_mission", "approved_and_language_verified"),
+                Transition("finance_amount", "approved_and_language_verified"),
+                Transition("notify_rejection", "rejected"),
+            ),
+        ),
+        "finance_amount": Step(
+            "finance_amount",
+            "human",
+            None,
+            (
+                Transition("assign_mission", "finance_amount_ready"),
                 Transition("notify_rejection", "rejected"),
             ),
         ),
@@ -35,7 +53,7 @@ STAFFING = Definition(
 
 validate(STAFFING)
 
-THRESHOLD_KEY = "approval.amount.staffing_mission_xof"
+MAX_LANGUAGE_ATTEMPTS = 2
 
 
 def questions_for(code: str) -> list[dict]:

@@ -106,6 +106,26 @@ services:
       DATABASE_URL: *db_url
       SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
       GRADER_BIN: /usr/local/bin/solob-grade
+      FLOW_WORKER: "0"
+      MAIL_TRANSPORT: ${MAIL_TRANSPORT:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+    tmpfs: [/tmp]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+  flow-worker: # same image, no published port: steps, timers, outbox
+    <<: *common
+    image: solob-plus/flow:local
+    command: ["python", "-m", "solob_flow.worker"]
+    healthcheck:
+      disable: true
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: *db_url
+      SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
+      GRADER_BIN: /usr/local/bin/solob-grade
+      FLOW_WORKER: "1"
+      MAIL_TRANSPORT: ${MAIL_TRANSPORT:-}
     tmpfs: [/tmp]
     depends_on: {migrate: {condition: service_completed_successfully}}
 networks:

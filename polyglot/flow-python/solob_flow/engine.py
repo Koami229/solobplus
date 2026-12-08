@@ -72,8 +72,19 @@ class Instance:
 def guard(name: str, ctx: dict, decision: str | None = None, reason: str | None = None) -> bool:
     if name == "has_language":
         return bool(ctx.get("language_code") and ctx.get("talent_user_id") and ctx.get("test_assigned"))
+    if name == "language_passed":
+        return bool(ctx.get("language_verified"))
+    if name == "retake_available":
+        return (not ctx.get("language_verified")) and int(ctx.get("attempts_used") or 0) < 2
     if name == "approved_and_language_verified":
         return decision == "approve" and bool(ctx.get("language_verified"))
+    if name == "finance_amount_ready":
+        return (
+            decision == "approve"
+            and ctx.get("amount_cents") is not None
+            and ctx.get("currency") == "USD"
+            and bool(ctx.get("finance_approved_by"))
+        )
     if name == "rejected":
         return decision == "reject" and bool(reason and str(reason).strip())
     raise FlowError(500, "UNKNOWN_GUARD", f"Garde inconnue : {name}")
@@ -139,6 +150,8 @@ def decide(defn: Definition, inst: Instance, decision: str, reason: str, extra: 
     ctx["decision_reason"] = (reason or "").strip()
     matches = [t for t in step.transitions if t.when and guard(t.when, ctx, decision, reason)]
     if not matches:
+        if decision == "approve" and step.key == "finance_amount":
+            raise FlowError(409, "AMOUNT_REQUIRED", "Le montant en dollars doit être saisi avant l'approbation de la comptabilité.")
         if decision == "approve":
             raise FlowError(409, "UNVERIFIED_LANGUAGE_PROFICIENCY", UNVERIFIED_MSG)
         raise FlowError(400, "REASON_REQUIRED", REASON_MSG)
@@ -149,21 +162,16 @@ def validate(defn: Definition) -> None:
     if defn.start not in defn.steps:
         raise FlowError(500, "INVALID_DEFINITION", "L'étape de départ n'existe pas.")
     seen: set[str] = set()
-    stack: set[str] = set()
 
     def walk(key: str) -> None:
-        if key in stack:
-            raise FlowError(500, "INVALID_DEFINITION", f"Cycle à l'étape {key}.")
         if key in seen:
             return
-        stack.add(key)
+        seen.add(key)
         step = defn.step(key)
         for t in step.transitions:
             if t.to not in defn.steps:
                 raise FlowError(500, "INVALID_DEFINITION", f"Transition vers {t.to} inconnue.")
             walk(t.to)
-        stack.remove(key)
-        seen.add(key)
 
     walk(defn.start)
     if seen != set(defn.steps):
@@ -172,12 +180,9 @@ def validate(defn: Definition) -> None:
 
 
 def amount_gate(raw: str | None, compensation_cents: int) -> str:
-    """How a configured CFA-franc threshold applies. Empty means unset — no number is assumed."""
-    if raw is None or str(raw).strip() == "":
-        return "unset"
-    text = str(raw).strip()
-    if not text.isdigit():
-        return "invalid"
-    if compensation_cents > int(text):
-        return "exceeds"
-    return "within"
+    """Kept so older tests can import it. Approval decisions do not call it.
+
+    There is no amount threshold. Every amount is approved by the finance role.
+    """
+    del raw, compensation_cents
+    return "not_used"

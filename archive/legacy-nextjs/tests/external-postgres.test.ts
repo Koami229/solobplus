@@ -29,6 +29,7 @@ describe.skipIf(!enabled)('External PostgreSQL 16 integration (pg.Pool via DATAB
       '003_bootstrap_singleton.sql',
       '004_public_inquiries.sql',
       '012_flow_engine.sql',
+      '013_staffing_finance_access.sql',
     ]);
   });
 

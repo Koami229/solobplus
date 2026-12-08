@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from solob_flow.app import create_app
 from solob_flow.errors import FlowError
 from solob_flow.handlers import new_id
-from solob_flow.service import connect, decide_human, start_inquiry, submit_test
+from solob_flow.service import connect, decide_human, set_amount, start_inquiry, submit_test
 
 pytestmark = pytest.mark.skipif(not os.environ.get("TEST_DATABASE_ADMIN_URL"), reason="TEST_DATABASE_ADMIN_URL unset")
 SECRET = "t" * 40
@@ -43,6 +43,26 @@ def reviewer(conn, email):
     return {"id": uid, "role": "reviewer", "email": email}
 
 
+def finance(conn, email):
+    uid = new_id("usr")
+    conn.execute(
+        """INSERT INTO users (id, email, password_hash, full_name, role, pillar)
+           VALUES (%s,%s,'x','Compta','finance','core')""",
+        (uid, email),
+    )
+    return {"id": uid, "role": "finance", "email": email}
+
+
+def admin(conn, email):
+    uid = new_id("usr")
+    conn.execute(
+        """INSERT INTO users (id, email, password_hash, full_name, role, pillar)
+           VALUES (%s,%s,'x','Admin','admin','core')""",
+        (uid, email),
+    )
+    return {"id": uid, "role": "admin", "email": email}
+
+
 def tasks_for(conn, instance_id: str) -> int:
     uid = conn.execute("SELECT context->>'talent_user_id' AS u FROM flow_instances WHERE id=%s", (instance_id,)).fetchone()["u"]
     if not uid:
@@ -65,25 +85,23 @@ def test_refusal_keeps_the_person_off_a_mission_and_states_the_reason(db_url):
         inst = first["instanceId"]
         scored = submit_test(conn, inst, token, {"q1": "non", "q2": "non"})
         assert scored["languageVerified"] is False
+        assert scored["step"] == "await_test"
+        assert scored["attemptsRemaining"] == 1
+        assert conn.execute("SELECT COUNT(*) AS n FROM flow_attempts WHERE instance_id=%s", (inst,)).fetchone()["n"] == 1
         actor = reviewer(conn, "revue.flow@example.org")
         with pytest.raises(FlowError) as caught:
             decide_human(conn, inst, "approve", "", actor)
-        assert caught.value.code == "UNVERIFIED_LANGUAGE_PROFICIENCY"
+        assert caught.value.code == "NOT_WAITING_HUMAN"
         assert tasks_for(conn, inst) == 0
-        blocked = conn.execute(
-            """SELECT COUNT(*) AS n FROM audit_events
-               WHERE action='TASK_ASSIGNMENT_BLOCKED_UNVERIFIED_LANGUAGE' AND target_id=%s""",
-            (inst,),
-        ).fetchone()["n"]
-        assert blocked >= 1
-        done = decide_human(conn, inst, "reject", "Le contrôle de langue n'est pas réussi.", actor)
-        assert done["status"] == "rejected"
+        again = submit_test(conn, inst, token, {"q1": "non", "q2": "non"})
+        assert again["status"] == "rejected"
+        assert again["attemptsUsed"] == 2
         note = conn.execute(
             """SELECT n.message FROM notifications n
                JOIN users u ON u.id=n.user_id
                WHERE u.email='kofi.flow@example.org' AND n.category='APPLICATION_REJECTED'"""
         ).fetchone()
-        assert note["message"] == "Le contrôle de langue n'est pas réussi."
+        assert "deux tentatives" in note["message"]
         assert tasks_for(conn, inst) == 0
 
 
@@ -102,21 +120,39 @@ def test_passing_check_then_approval_creates_one_internal_mission_without_an_amo
         ctx = conn.execute("SELECT context FROM flow_instances WHERE id=%s", (inst,)).fetchone()["context"]
         assert "answers" not in ctx
         actor = reviewer(conn, "revue2.flow@example.org")
-        decided = decide_human(conn, inst, "approve", "", actor)
-        again = decide_human(conn, inst, "approve", "", actor)
+        held = decide_human(conn, inst, "approve", "", actor)
+        assert held["step"] == "finance_amount"
+        assert held["status"] == "waiting_human"
+        assert tasks_for(conn, inst) == 0
+        boss = admin(conn, "admin.flow@example.org")
+        with pytest.raises(FlowError) as denied:
+            decide_human(conn, inst, "approve", "", boss)
+        assert denied.value.code == "FINANCE_ROLE_REQUIRED"
+        set_amount(conn, inst, 1500, boss)
+        payer = finance(conn, "finance.flow@example.org")
+        decided = decide_human(conn, inst, "approve", "", payer)
+        again = decide_human(conn, inst, "approve", "", payer)
         assert decided["status"] == "completed"
         assert again["taskId"] == decided["taskId"]
         assert tasks_for(conn, inst) == 1
         task = conn.execute("SELECT * FROM business_tasks WHERE id=%s", (decided["taskId"],)).fetchone()
         assert task["status"] == "ASSIGNED" and task["language_code"] == "fra"
-        assert task["compensation_cents"] == 0 and task["currency"] == "XOF"
+        assert task["compensation_cents"] == 1500 and task["currency"] == "USD"
         comp = conn.execute(
-            "SELECT amount_cents, provider_mode, currency FROM compensation_records WHERE task_id=%s",
+            "SELECT amount_cents, provider_mode, currency, approved_by_user_id FROM compensation_records WHERE task_id=%s",
             (task["id"],),
         ).fetchone()
-        assert comp["amount_cents"] == 0 and comp["provider_mode"] == "DISABLED_NO_LIVE_TRANSFER" and comp["currency"] == "XOF"
+        assert comp["amount_cents"] == 1500 and comp["provider_mode"] == "DISABLED_NO_LIVE_TRANSFER"
+        assert comp["currency"] == "USD" and comp["approved_by_user_id"] == payer["id"]
         ctx = conn.execute("SELECT context FROM flow_instances WHERE id=%s", (inst,)).fetchone()["context"]
-        assert ctx["amount_gate"] == "unset" and ctx["threshold_xof"] is None
+        assert ctx["currency"] == "USD" and ctx["finance_approved_by"] == payer["id"]
+        for key in (
+            "approval.amount.staffing_mission_xof",
+            "approval.amount.staffing_mission_usd",
+            "approval.amount.sales_proposal_usd",
+            "approval.amount.expense_usd",
+        ):
+            assert conn.execute("SELECT value_text FROM flow_config WHERE key=%s", (key,)).fetchone()["value_text"] is None
         assert conn.execute(
             "SELECT passed FROM talent_assessments WHERE talent_user_id=%s AND language_code='fra'",
             (ctx["talent_user_id"],),
