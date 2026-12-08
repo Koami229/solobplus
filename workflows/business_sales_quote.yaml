@@ -1,0 +1,43 @@
+id: ventes.devis
+version: 1
+declencheur: { type: formulaire, categorie: demande_devis }
+etapes:
+  - id: intake
+    type: action
+    appel: ventes.intake
+  - id: qualify
+    type: regle
+    appel: ventes.qualify
+  - id: draft
+    type: ia
+    tache: redaction_brouillon
+    note: mode démo déterministe si aucun fournisseur n'est configuré
+  - id: proposal_review
+    type: humain
+    role: commercial
+  - id: finance_amount
+    type: humain
+    role: finance
+    interdit: seuil_de_montant
+  - id: await_send
+    type: humain
+    role: commercial
+  - id: record_send
+    type: action
+    appel: ventes.outbox
+  - id: await_outcome
+    type: humain
+    role: commercial
+  - id: create_project
+    type: action
+    appel: ventes.projet
+  - id: close_lost
+    type: action
+  - id: won
+    type: terminal
+  - id: lost
+    type: terminal
+notes:
+  - L'IA ne fixe aucun prix. Le montant est saisi par une personne puis approuvé par finance.
+  - L'envoi est un clic humain. La boîte d'envoi ne part pas vers l'extérieur en mode log.
+  - Le fichier décrit le même graphe que solob_flow.definition.SALES.

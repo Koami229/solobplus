@@ -12,7 +12,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Json
 
 from . import handlers
-from .definition import STAFFING
+from .definition import DEFINITIONS, SALES, STAFFING
 from .engine import Instance, after_handler, decide, wakeup
 from .errors import FlowError
 
@@ -172,6 +172,13 @@ def _reclaim(conn) -> None:
         )
 
 
+def _defn(inst: Instance):
+    try:
+        return DEFINITIONS[inst.definition_key]
+    except KeyError as e:
+        raise FlowError(500, "UNKNOWN_DEFINITION", "Définition inconnue.") from e
+
+
 def _open_approval(conn, inst: Instance) -> None:
     conn.execute(
         """INSERT INTO flow_approvals (id, instance_id, step, status)
@@ -195,7 +202,7 @@ def drive(conn, instance_id: str) -> dict:
                     conn.execute("UPDATE flow_jobs SET status='done', updated_at=now() WHERE id=%s", (job_id,))
                     continue
                 outcome = handlers.run(conn, handler_name, inst)
-                new_inst = after_handler(STAFFING, inst, outcome)
+                new_inst = after_handler(_defn(inst), inst, outcome)
                 _save(conn, new_inst)
                 _event(conn, inst.id, step_key, "handler_completed", None, None, {"next": new_inst.current_step})
                 _event(conn, inst.id, new_inst.current_step, "step_entered", None, None, {})
@@ -233,7 +240,7 @@ def _claim(conn, instance_id: str):
         inst = _load(conn, instance_id, lock=True)
         if inst is None:
             return None
-        step = STAFFING.step(inst.current_step)
+        step = _defn(inst).step(inst.current_step)
         if step.kind != "system" or not step.handler:
             return None
         key = f"{inst.id}:{step.key}"
@@ -307,7 +314,7 @@ def submit_test(conn, instance_id: str, token: str | None, answers: dict) -> dic
             raise FlowError(403, "BAD_TOKEN", "Ce code de suivi ne correspond pas au dossier.")
         if inst.current_step == "await_test":
             ctx = {**inst.context, "answers": {str(k): str(v) for k, v in answers.items()}}
-            new_inst = wakeup(STAFFING, inst, ctx)
+            new_inst = wakeup(_defn(inst), inst, ctx)
             _save(conn, new_inst)
             _event(conn, inst.id, "await_test", "test_submitted", inst.context.get("talent_user_id"), "contributor", {})
             _event(conn, inst.id, new_inst.current_step, "step_entered", None, None, {})
@@ -340,7 +347,7 @@ def set_amount(conn, instance_id: str, amount_cents: int, actor: dict) -> dict:
         raise FlowError(403, "AMOUNT_EDIT_FORBIDDEN", "Le compte qui saisit le montant n'a pas le rôle requis.")
     with conn.transaction():
         inst = _load(conn, instance_id, lock=True)
-        if inst is None or inst.definition_key != STAFFING.key:
+        if inst is None or inst.definition_key not in (STAFFING.key, SALES.key):
             raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
         if inst.current_step != "finance_amount":
             raise FlowError(409, "NOT_WAITING_FINANCE", "Le montant se saisit quand le dossier attend la comptabilité.")
@@ -354,11 +361,17 @@ def set_amount(conn, instance_id: str, amount_cents: int, actor: dict) -> dict:
         conn.execute(
             """INSERT INTO flow_amounts
                (id, instance_id, purpose, amount_minor, currency, entered_by, entered_at, status)
-               VALUES (%s,%s,'staffing_mission',%s,'USD',%s,now(),'pending')
+               VALUES (%s,%s,%s,%s,'USD',%s,now(),'pending')
                ON CONFLICT (instance_id, purpose) DO UPDATE
                  SET amount_minor=EXCLUDED.amount_minor, currency='USD', entered_by=EXCLUDED.entered_by,
                      entered_at=now(), status='pending', finance_approved_by=NULL, finance_approved_at=NULL""",
-            (handlers.new_id("amt"), instance_id, amount_cents, actor["id"]),
+            (
+                handlers.new_id("amt"),
+                instance_id,
+                "staffing_mission" if inst.definition_key == STAFFING.key else "sales_proposal",
+                amount_cents,
+                actor["id"],
+            ),
         )
         _event(conn, instance_id, "finance_amount", "amount_entered", actor["id"], actor["role"], {"currency": "USD", "amountMinor": amount_cents})
         handlers._audit(
@@ -369,6 +382,9 @@ def set_amount(conn, instance_id: str, amount_cents: int, actor: dict) -> dict:
 
 
 def decide_human(conn, instance_id: str, decision: str, reason: str, actor: dict) -> dict:
+    peek = _load(conn, instance_id)
+    if peek and peek.definition_key == SALES.key:
+        return _decide_sales(conn, instance_id, decision, reason, actor)
     target = _decision_step(actor)
     if target == "finance_amount":
         _require_finance(conn, actor)
@@ -442,6 +458,117 @@ def decide_human(conn, instance_id: str, decision: str, reason: str, actor: dict
     return drive(conn, instance_id)
 
 
+def start_quote(conn, inquiry_id: str) -> dict:
+    key = f"quote:{inquiry_id}"
+    row = conn.execute("SELECT id FROM flow_instances WHERE idempotency_key=%s", (key,)).fetchone()
+    if row:
+        drive(conn, row["id"])
+        return view(conn, row["id"])
+    inquiry = conn.execute(
+        "SELECT id FROM public_inquiries WHERE id=%s AND kind='quote'",
+        (inquiry_id,),
+    ).fetchone()
+    if not inquiry:
+        raise FlowError(404, "INQUIRY_NOT_FOUND", "Demande de devis introuvable.")
+    inst_id = handlers.new_id("flw")
+    try:
+        with conn.transaction():
+            conn.execute(
+                """INSERT INTO flow_instances
+                   (id, definition_key, definition_version, subject_type, subject_id, status, current_step, context, idempotency_key)
+                   VALUES (%s,%s,%s,'public_inquiry',%s,'running','intake','{}'::jsonb,%s)""",
+                (inst_id, SALES.key, SALES.version, inquiry_id, key),
+            )
+            _event(conn, inst_id, "intake", "instance_started", None, None, {"inquiryId": inquiry_id})
+    except psycopg.errors.UniqueViolation:
+        row = conn.execute("SELECT id FROM flow_instances WHERE idempotency_key=%s", (key,)).fetchone()
+        inst_id = row["id"]
+    drive(conn, inst_id)
+    return view(conn, inst_id)
+
+
+def edit_proposal(conn, instance_id: str, actor: dict, draft: str, category: str | None) -> dict:
+    _require_reviewer(conn, actor)
+    draft = (draft or "").strip()
+    if not draft or len(draft) > 8000:
+        raise FlowError(400, "DRAFT_REQUIRED", "Le brouillon relu est vide ou trop long.")
+    from .engine import BUSINESS_CATEGORIES
+    from .sales import assert_no_invention, _source
+    if category and category not in BUSINESS_CATEGORIES:
+        raise FlowError(400, "CATEGORY_REQUIRED", "Cette catégorie n'est pas dans la liste déjà prévue.")
+    with conn.transaction():
+        inst = _load(conn, instance_id, lock=True)
+        if inst is None or inst.definition_key != SALES.key:
+            raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
+        if inst.current_step != "proposal_review":
+            raise FlowError(409, "NOT_WAITING_HUMAN", "Le brouillon se relit avant l'approbation commerciale.")
+        assert_no_invention(draft, _source(inst.context))
+        ctx = dict(inst.context)
+        ctx["draft_text"] = draft
+        if category:
+            ctx["category"] = category
+        _save(conn, inst.clone(context=ctx))
+        conn.execute(
+            "UPDATE flow_proposals SET draft_text=%s, category=COALESCE(%s, category), updated_at=now() WHERE instance_id=%s",
+            (draft, category or None, instance_id),
+        )
+        _event(conn, instance_id, "proposal_review", "draft_edited", actor["id"], actor["role"], {})
+    return view(conn, instance_id)
+
+
+def _decide_sales(conn, instance_id: str, decision: str, reason: str, actor: dict) -> dict:
+    reason = (reason or "").strip()
+    if len(reason) > 2000:
+        raise FlowError(400, "REASON_TOO_LONG", "Le motif dépasse 2 000 caractères.")
+    with conn.transaction():
+        inst = _load(conn, instance_id, lock=True)
+        if inst is None or inst.definition_key != SALES.key:
+            raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
+        step = inst.current_step
+        if step == "finance_amount":
+            _require_finance(conn, actor)
+        elif step in ("proposal_review", "await_send", "await_outcome"):
+            _require_reviewer(conn, actor)
+        else:
+            raise FlowError(409, "NOT_WAITING_HUMAN", "Ce dossier n'est pas en attente de cette décision.")
+        approval = conn.execute(
+            "SELECT status FROM flow_approvals WHERE instance_id=%s AND step=%s FOR UPDATE",
+            (instance_id, step),
+        ).fetchone()
+        if approval and approval["status"] in ("approved", "rejected"):
+            raise FlowError(409, "ALREADY_DECIDED", "Une décision a déjà été enregistrée.")
+        extra = {}
+        if step == "finance_amount" and decision == "approve":
+            extra["finance_approved_by"] = actor["id"]
+            extra["finance_approved_at"] = datetime.now(timezone.utc).isoformat()
+        if decision in ("won", "lost"):
+            extra["outcome_by"] = actor["id"]
+        new_inst = decide(SALES, inst, decision, reason, extra)
+        _save(conn, new_inst)
+        status_name = "rejected" if decision in ("reject", "lost") else "approved"
+        conn.execute(
+            """INSERT INTO flow_approvals (id, instance_id, step, status, reason, decided_by, decided_at)
+               VALUES (%s,%s,%s,%s,%s,%s,now())
+               ON CONFLICT (instance_id, step) DO UPDATE
+                 SET status=EXCLUDED.status, reason=EXCLUDED.reason, decided_by=EXCLUDED.decided_by, decided_at=now()
+               WHERE flow_approvals.status='pending'""",
+            (handlers.new_id("apr"), instance_id, step, status_name, reason or None, actor["id"]),
+        )
+        _event(conn, instance_id, step, "approval_decided", actor["id"], actor["role"],
+               {"decision": decision, "amountMinor": new_inst.context.get("amount_cents"), "currency": "USD"})
+        if step == "finance_amount":
+            conn.execute(
+                """UPDATE flow_amounts SET status=%s, finance_approved_by=%s, finance_approved_at=now()
+                   WHERE instance_id=%s AND purpose='sales_proposal'""",
+                (status_name, actor["id"], instance_id),
+            )
+            handlers._audit(
+                conn, actor["id"], actor["role"], "AMOUNT_DECIDED", "FLOW_INSTANCE", instance_id, "SUCCESS",
+                {"decision": decision, "currency": "USD", "amountMinor": new_inst.context.get("amount_cents"), "flow": "sales"},
+            )
+    return drive(conn, instance_id)
+
+
 def apply_command(conn, *, command: str, instance_id: str | None, access_token: str | None, actor: dict | None,
                   reason: str | None, answers: dict | None, idempotency_key: str | None,
                   amount_cents: int | None = None) -> tuple[int, dict]:
@@ -463,10 +590,16 @@ def apply_command(conn, *, command: str, instance_id: str | None, access_token: 
                 raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
             body = submit_test(conn, instance_id, access_token, answers or {})
             status = 200
-        elif command in ("approve", "reject"):
+        elif command in ("approve", "reject", "send", "won", "lost"):
             if not instance_id:
                 raise FlowError(400, "INSTANCE_REQUIRED", "Le dossier est requis.")
             body = decide_human(conn, instance_id, command, reason or "", actor or {})
+            status = 200
+        elif command == "edit_proposal":
+            if not instance_id:
+                raise FlowError(400, "INSTANCE_REQUIRED", "Le dossier est requis.")
+            payload = answers or {}
+            body = edit_proposal(conn, instance_id, actor or {}, str(payload.get("draft") or ""), payload.get("category"))
             status = 200
         elif command == "set_amount":
             if not instance_id:

@@ -14,6 +14,7 @@ MIGRATIONS = [
     ROOT / "db/migrations/004_public_inquiries.sql",
     ROOT / "db/migrations/012_flow_engine.sql",
     ROOT / "db/migrations/013_staffing_finance_access.sql",
+    ROOT / "db/migrations/014_sales_flow.sql",
 ]
 GRADER = ROOT / "polyglot/grading-cpp/build/solob-grade"
 

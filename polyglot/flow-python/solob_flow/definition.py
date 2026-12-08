@@ -53,6 +53,50 @@ STAFFING = Definition(
 
 validate(STAFFING)
 
+SALES = Definition(
+    key="business_sales_quote",
+    version=1,
+    start="intake",
+    steps={
+        "intake": Step("intake", "system", "sales_intake", (Transition("qualify"),)),
+        "qualify": Step("qualify", "system", "sales_qualify", (Transition("draft"),)),
+        "draft": Step("draft", "system", "sales_draft", (Transition("proposal_review"),)),
+        "proposal_review": Step(
+            "proposal_review",
+            "human",
+            None,
+            (Transition("finance_amount", "proposal_ready"), Transition("close_lost", "rejected")),
+        ),
+        "finance_amount": Step(
+            "finance_amount",
+            "human",
+            None,
+            (Transition("await_send", "finance_amount_ready"), Transition("close_lost", "rejected")),
+        ),
+        "await_send": Step(
+            "await_send",
+            "human",
+            None,
+            (Transition("record_send", "send_requested"), Transition("close_lost", "deal_lost")),
+        ),
+        "record_send": Step("record_send", "system", "sales_record_send", (Transition("await_outcome"),)),
+        "await_outcome": Step(
+            "await_outcome",
+            "human",
+            None,
+            (Transition("create_project", "deal_won"), Transition("close_lost", "deal_lost")),
+        ),
+        "create_project": Step("create_project", "system", "sales_create_project", (Transition("won"),)),
+        "close_lost": Step("close_lost", "system", "sales_close_lost", (Transition("lost"),)),
+        "won": Step("won", "terminal"),
+        "lost": Step("lost", "terminal"),
+    },
+)
+
+validate(SALES)
+
+DEFINITIONS = {STAFFING.key: STAFFING, SALES.key: SALES}
+
 MAX_LANGUAGE_ATTEMPTS = 2
 
 

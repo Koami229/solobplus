@@ -30,6 +30,12 @@ def run(conn, name: str, inst: Instance) -> dict:
         "score_language_test": score_language_test,
         "assign_mission": assign_mission,
         "notify_rejection": notify_rejection,
+        "sales_intake": __import__("solob_flow.sales", fromlist=["sales_intake"]).sales_intake,
+        "sales_qualify": __import__("solob_flow.sales", fromlist=["sales_qualify"]).sales_qualify,
+        "sales_draft": __import__("solob_flow.sales", fromlist=["sales_draft"]).sales_draft,
+        "sales_record_send": __import__("solob_flow.sales", fromlist=["sales_record_send"]).sales_record_send,
+        "sales_close_lost": __import__("solob_flow.sales", fromlist=["sales_close_lost"]).sales_close_lost,
+        "sales_create_project": __import__("solob_flow.sales", fromlist=["sales_create_project"]).sales_create_project,
     }.get(name)
     if fn is None:
         raise FlowError(500, "UNKNOWN_HANDLER", f"Gestionnaire inconnu : {name}")

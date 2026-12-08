@@ -1,0 +1,305 @@
+//! Sales pipeline. Server-rendered. The engine decides; these pages only display and post decisions.
+use crate::{app::AppState, crypto, error::AppError, flow_ui, rate_limit, site, ui};
+use axum::{extract::{Path, State}, http::{HeaderMap, StatusCode}, response::{IntoResponse, Redirect, Response}, Form};
+use serde_json::json;
+use std::collections::HashMap;
+
+const ROLES: &[&str] = &["reviewer", "operator", "admin", "finance"];
+const CATEGORIES: &[&str] = &[
+    "AFRICAN_LANG_TRANSCRIPTION_ANNOTATION",
+    "TRANSLATION_LINGUISTIC_VALIDATION",
+    "MULTILINGUAL_DATA_PREP",
+    "AI_EVALUATION_MODEL_TESTING",
+    "EXPERT_DATA_ANNOTATION_QA",
+    "SPECIALIZED_AI_PROJECT_TEAM",
+];
+
+pub async fn pipeline_get(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
+    let issued = site::issue_csrf(&s.cfg, &hm);
+    let user = site::viewer(&s, &hm).await?;
+    if let Some(res) = refuse(&s, &issued, user.as_ref()) {
+        return Ok(res);
+    }
+    let rows = load_rows(&s).await?;
+    Ok(render(&s.cfg, StatusCode::OK, &issued, user.as_ref(), "Ventes — SOLOB", &list_main(&issued.token, &rows, None)))
+}
+
+pub async fn pipeline_post(State(s): State<AppState>, hm: HeaderMap, Form(f): Form<HashMap<String, String>>) -> Result<Response, AppError> {
+    let issued = site::issue_csrf(&s.cfg, &hm);
+    let user = site::viewer(&s, &hm).await?;
+    let Some(u) = user.as_ref() else { return Ok(refuse(&s, &issued, None).unwrap()); };
+    if !u.is_active || !ROLES.contains(&u.role.as_str()) || u.role == "finance" {
+        return Ok(refuse(&s, &issued, Some(u)).unwrap());
+    }
+    if let Err(e) = site::check_csrf(&s.cfg, &hm, f.get("csrf").map(String::as_str).unwrap_or("")) {
+        return Ok((StatusCode::from_u16(e.status).unwrap_or(StatusCode::FORBIDDEN), e.message).into_response());
+    }
+    let name = f.get("full_name").map(String::as_str).unwrap_or("").trim();
+    let email = f.get("email").map(String::as_str).unwrap_or("").trim().to_lowercase();
+    let message = f.get("message").map(String::as_str).unwrap_or("").trim();
+    let category = f.get("category").map(String::as_str).unwrap_or("");
+    if name.len() < 2 || !email.contains('@') || message.len() < 8 || !CATEGORIES.contains(&category) {
+        let rows = load_rows(&s).await?;
+        return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Ventes — SOLOB",
+            &list_main(&issued.token, &rows, Some("Nom, adresse, message et une catégorie de la liste sont requis."))));
+    }
+    rate_limit::enforce(&s.pool, &format!("sales:new:{}", u.id), 20, 60_000).await?;
+    let id = crypto::create_id("inq");
+    let org = f.get("organization").cloned().unwrap_or_default();
+    let languages = f.get("languages").cloned().unwrap_or_default();
+    sqlx::query("INSERT INTO public_inquiries (id, kind, service, full_name, email, organization, availability, skills, languages, message) VALUES ($1,'quote',$2,$3,$4,$5,'', '', $6, $7)")
+        .bind(&id).bind(category).bind(name).bind(&email).bind(&org).bind(&languages).bind(message)
+        .execute(&s.pool).await?;
+    flow_ui::after_quote(&s, &id).await;
+    Ok(Redirect::to("/ventes").into_response())
+}
+
+pub async fn item_get(State(s): State<AppState>, hm: HeaderMap, Path(id): Path<String>) -> Result<Response, AppError> {
+    let issued = site::issue_csrf(&s.cfg, &hm);
+    let user = site::viewer(&s, &hm).await?;
+    if let Some(res) = refuse(&s, &issued, user.as_ref()) {
+        return Ok(res);
+    }
+    let Some(row) = load_one(&s, &id).await? else {
+        return Ok(render(&s.cfg, StatusCode::NOT_FOUND, &issued, user.as_ref(), "Vente — SOLOB", "<article class=\"sheet\"><div class=\"wrap\"><h1>Dossier introuvable</h1></div></article>"));
+    };
+    let role = user.as_ref().map(|u| u.role.as_str()).unwrap_or("");
+    Ok(render(&s.cfg, StatusCode::OK, &issued, user.as_ref(), "Vente — SOLOB", &detail(&issued.token, &row, role, None)))
+}
+
+pub async fn item_post(State(s): State<AppState>, hm: HeaderMap, Path(id): Path<String>, Form(f): Form<HashMap<String, String>>) -> Result<Response, AppError> {
+    let issued = site::issue_csrf(&s.cfg, &hm);
+    let user = site::viewer(&s, &hm).await?;
+    let Some(u) = user.as_ref() else { return Ok(refuse(&s, &issued, None).unwrap()); };
+    if !u.is_active || !ROLES.contains(&u.role.as_str()) {
+        return Ok(refuse(&s, &issued, Some(u)).unwrap());
+    }
+    if let Err(e) = site::check_csrf(&s.cfg, &hm, f.get("csrf").map(String::as_str).unwrap_or("")) {
+        return Ok((StatusCode::from_u16(e.status).unwrap_or(StatusCode::FORBIDDEN), e.message).into_response());
+    }
+    let Some(row) = load_one(&s, &id).await? else {
+        return Ok(render(&s.cfg, StatusCode::NOT_FOUND, &issued, Some(u), "Vente — SOLOB", "<article class=\"sheet\"><div class=\"wrap\"><h1>Dossier introuvable</h1></div></article>"));
+    };
+    rate_limit::enforce(&s.pool, &format!("sales:decision:{}", u.id), 30, 60_000).await?;
+    let decision = f.get("decision").map(String::as_str).unwrap_or("");
+    let idem = crypto::random_hex(8);
+    if decision == "save_draft" {
+        if u.role == "finance" {
+            return Ok(render(&s.cfg, StatusCode::FORBIDDEN, &issued, Some(u), "Vente — SOLOB", &detail(&issued.token, &row, &u.role, Some("La comptabilité approuve le montant. Elle ne réécrit pas le brouillon."))));
+        }
+        let call = flow_ui::call_flow(&s, "/v1/commands", Some(u), json!({
+            "command": "edit_proposal",
+            "instanceId": id,
+            "answers": {"draft": f.get("draft").cloned().unwrap_or_default(), "category": f.get("category").cloned().unwrap_or_default()},
+            "idempotencyKey": format!("draft:{id}:{idem}"),
+        })).await;
+        return finish(&s, &issued, u, &id, call).await;
+    }
+    if decision == "save_amount" || (row.step == "finance_amount" && f.get("amount_cents").map(|v| !v.trim().is_empty()).unwrap_or(false)) {
+        if u.role != "finance" && u.role != "admin" {
+            return Ok(render(&s.cfg, StatusCode::FORBIDDEN, &issued, Some(u), "Vente — SOLOB", &detail(&issued.token, &row, &u.role, Some("Seuls la comptabilité et l'administrateur saisissent le montant."))));
+        }
+        let raw = f.get("amount_cents").map(|v| v.trim()).unwrap_or("");
+        let Ok(cents) = raw.parse::<i64>() else {
+            return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Vente — SOLOB", &detail(&issued.token, &row, &u.role, Some("Le montant est un entier de cents, saisi par une personne."))));
+        };
+        let saved = flow_ui::call_flow(&s, "/v1/commands", Some(u), json!({
+            "command": "set_amount", "instanceId": id, "amountCents": cents, "idempotencyKey": format!("amount:{id}:{idem}"),
+        })).await;
+        if let Err(e) = saved {
+            return Ok(render(&s.cfg, StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY), &issued, Some(u), "Vente — SOLOB", &detail(&issued.token, &row, &u.role, Some(&e.message))));
+        }
+        if decision == "save_amount" {
+            return Ok(Redirect::to(&format!("/ventes/{id}")).into_response());
+        }
+    }
+    if decision == "approve" && row.step == "finance_amount" && u.role != "finance" {
+        return Ok(render(&s.cfg, StatusCode::FORBIDDEN, &issued, Some(u), "Vente — SOLOB", &detail(&issued.token, &row, &u.role, Some("Seul le rôle Comptabilité et Finance approuve un montant."))));
+    }
+    if decision == "approve" && row.step == "proposal_review" && u.role != "finance" {
+        let edited = flow_ui::call_flow(&s, "/v1/commands", Some(u), json!({
+            "command": "edit_proposal",
+            "instanceId": id,
+            "answers": {"draft": f.get("draft").cloned().unwrap_or_default(), "category": f.get("category").cloned().unwrap_or_default()},
+            "idempotencyKey": format!("draft:{id}:{idem}:approve"),
+        })).await;
+        if let Err(e) = edited {
+            return Ok(render(&s.cfg, StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY), &issued, Some(u), "Vente — SOLOB", &detail(&issued.token, &row, &u.role, Some(&e.message))));
+        }
+    }
+    if !matches!(decision, "approve" | "reject" | "send" | "won" | "lost") {
+        return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Vente — SOLOB", &detail(&issued.token, &row, &u.role, Some("Décision inconnue."))));
+    }
+    let call = flow_ui::call_flow(&s, "/v1/commands", Some(u), json!({
+        "command": decision,
+        "instanceId": id,
+        "reason": f.get("reason").cloned().unwrap_or_default(),
+        "idempotencyKey": format!("sales:{id}:{decision}:{idem}"),
+    })).await;
+    finish(&s, &issued, u, &id, call).await
+}
+
+async fn finish(s: &AppState, issued: &site::Issued, u: &crate::rbac::AuthUser, id: &str, call: Result<serde_json::Value, flow_ui::CallError>) -> Result<Response, AppError> {
+    match call {
+        Ok(_) => Ok(Redirect::to(&format!("/ventes/{id}")).into_response()),
+        Err(e) => {
+            let row = load_one(s, id).await?.unwrap_or(Row { id: id.into(), step: String::new(), status: String::new(), name: String::new(), context: json!({}), draft: String::new(), questions: String::new(), completeness: 0 });
+            Ok(render(&s.cfg, StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY), issued, Some(u), "Vente — SOLOB", &detail(&issued.token, &row, &u.role, Some(&e.message))))
+        }
+    }
+}
+
+struct Row {
+    id: String,
+    step: String,
+    status: String,
+    name: String,
+    context: serde_json::Value,
+    draft: String,
+    questions: String,
+    completeness: i32,
+}
+
+async fn load_rows(s: &AppState) -> Result<Vec<Row>, AppError> {
+    let rows = sqlx::query(
+        "SELECT i.id, i.current_step AS step, i.status, i.context::text AS context_text, COALESCE(q.full_name,'') AS full_name, \
+         COALESCE(p.draft_text,'') AS draft_text, COALESCE(p.questions_json::text,'[]') AS questions, COALESCE(p.completeness,0) AS completeness \
+         FROM flow_instances i LEFT JOIN public_inquiries q ON q.id=i.subject_id \
+         LEFT JOIN flow_proposals p ON p.instance_id=i.id \
+         WHERE i.definition_key='business_sales_quote' ORDER BY i.updated_at DESC LIMIT 100",
+    ).fetch_all(&s.pool).await?;
+    Ok(rows.iter().map(row_from).collect())
+}
+
+async fn load_one(s: &AppState, id: &str) -> Result<Option<Row>, AppError> {
+    if !(4..=80).contains(&id.len()) || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Ok(None);
+    }
+    let row = sqlx::query(
+        "SELECT i.id, i.current_step AS step, i.status, i.context::text AS context_text, COALESCE(q.full_name,'') AS full_name, \
+         COALESCE(p.draft_text,'') AS draft_text, COALESCE(p.questions_json::text,'[]') AS questions, COALESCE(p.completeness,0) AS completeness \
+         FROM flow_instances i LEFT JOIN public_inquiries q ON q.id=i.subject_id \
+         LEFT JOIN flow_proposals p ON p.instance_id=i.id \
+         WHERE i.id=$1 AND i.definition_key='business_sales_quote'",
+    ).bind(id).fetch_optional(&s.pool).await?;
+    Ok(row.as_ref().map(row_from))
+}
+
+fn row_from(r: &sqlx::postgres::PgRow) -> Row {
+    use sqlx::Row as _;
+    let raw: String = r.try_get("context_text").unwrap_or_else(|_| "{}".into());
+    Row {
+        id: r.try_get("id").unwrap_or_default(),
+        step: r.try_get("step").unwrap_or_default(),
+        status: r.try_get("status").unwrap_or_default(),
+        name: r.try_get("full_name").unwrap_or_default(),
+        context: serde_json::from_str(&raw).unwrap_or_else(|_| json!({})),
+        draft: r.try_get("draft_text").unwrap_or_default(),
+        questions: r.try_get("questions").unwrap_or_default(),
+        completeness: r.try_get("completeness").unwrap_or(0),
+    }
+}
+
+fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
+    let err = err.map(|m| format!("<p class=\"err\">{}</p>", ui::esc(m))).unwrap_or_default();
+    let mut items = String::new();
+    if rows.is_empty() { items.push_str("<p>Aucun dossier de vente.</p>"); }
+    for row in rows {
+        items.push_str(&format!("<li><a href=\"/ventes/{}\">{}</a> — {} ({status})</li>", ui::esc(&row.id), ui::esc(&row.name), ui::esc(&row.step), status = ui::esc(&row.status)));
+    }
+    let options: String = CATEGORIES.iter().map(|c| format!("<option>{}</option>", ui::esc(c))).collect();
+    format!(
+        "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Ventes</p><h1>Demandes</h1>{err}\
+<p class=\"lede\">L'écriture propose. Une personne approuve le brouillon. La comptabilité approuve le montant en cents USD. L'envoi est un clic séparé. Aucun seuil de montant.</p>\
+<ul>{items}</ul>\
+<h2>Saisie manuelle</h2>\
+<form class=\"form\" method=\"post\" action=\"/ventes\">\
+<input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+<label>Nom<input name=\"full_name\" required maxlength=\"120\"></label>\
+<label>Adresse<input name=\"email\" type=\"email\" required maxlength=\"180\"></label>\
+<label>Organisation<input name=\"organization\" maxlength=\"180\"></label>\
+<label>Langues<input name=\"languages\" maxlength=\"180\"></label>\
+<label>Catégorie<select name=\"category\">{options}</select></label>\
+<label>Message<textarea name=\"message\" required minlength=\"8\" maxlength=\"4000\"></textarea></label>\
+<button class=\"btn\" type=\"submit\">Ouvrir le dossier</button></form></div></article>",
+        ui::esc(csrf)
+    )
+}
+
+fn detail(csrf: &str, row: &Row, role: &str, err: Option<&str>) -> String {
+    let err = err.map(|m| format!("<p class=\"err\" role=\"alert\">{}</p>", ui::esc(m))).unwrap_or_default();
+    let research = row.context.get("research_note").and_then(|v| v.as_str()).unwrap_or("");
+    let options: String = CATEGORIES.iter().map(|c| format!("<option>{}</option>", ui::esc(c))).collect();
+    let mut form = String::new();
+    if row.step == "proposal_review" && role != "finance" {
+        form = format!(
+            "<form class=\"form\" method=\"post\" action=\"/ventes/{}\">\
+<input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+<label>Catégorie<select name=\"category\">{options}</select></label>\
+<label>Brouillon<textarea name=\"draft\" maxlength=\"8000\">{}</textarea></label>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"save_draft\">Enregistrer la relecture</button>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"approve\">Approuver le brouillon</button>\
+<label>Motif de refus<textarea name=\"reason\" maxlength=\"2000\"></textarea></label>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"reject\">Refuser</button></form>",
+            ui::esc(&row.id), ui::esc(csrf), ui::esc(&row.draft)
+        );
+    } else if row.step == "finance_amount" && (role == "finance" || role == "admin") {
+        let buttons = if role == "finance" {
+            "<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"approve\">Approuver le montant</button>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"reject\">Refuser</button>"
+        } else {
+            "<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"save_amount\">Enregistrer le montant</button>\
+<p class=\"note\">L'enregistrement ne vaut pas approbation. Seul le rôle Comptabilité et Finance approuve. Ce partage de la saisie n'est pas tranché.</p>"
+        };
+        form = format!(
+            "<form class=\"form\" method=\"post\" action=\"/ventes/{}\">\
+<input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+<label>Montant en cents USD<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\"></label>\
+<label>Motif<textarea name=\"reason\" maxlength=\"2000\"></textarea></label>{buttons}</form>",
+            ui::esc(&row.id), ui::esc(csrf)
+        );
+    } else if row.step == "await_send" && role != "finance" {
+        form = format!(
+            "<form class=\"form\" method=\"post\" action=\"/ventes/{}\">\
+<input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"send\">Marquer comme envoyé</button>\
+<label>Motif si le dossier est perdu<textarea name=\"reason\" maxlength=\"2000\"></textarea></label>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"lost\">Marquer perdu</button></form>",
+            ui::esc(&row.id), ui::esc(csrf)
+        );
+    } else if row.step == "await_outcome" && role != "finance" {
+        form = format!(
+            "<form class=\"form\" method=\"post\" action=\"/ventes/{}\">\
+<input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+<label>Motif<textarea name=\"reason\" required maxlength=\"2000\"></textarea></label>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"won\">Marquer gagné</button>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"lost\">Marquer perdu</button></form>",
+            ui::esc(&row.id), ui::esc(csrf)
+        );
+    }
+    format!(
+        "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Ventes</p><h1>{}</h1>{err}\
+<p>Étape : <strong>{}</strong>. Complétude du formulaire : {} / 100.</p>\
+<p>{}</p><p>Questions : {}</p><pre>{}</pre>{form}\
+<p><a href=\"/ventes\">Retour</a></p></div></article>",
+        ui::esc(&row.name), ui::esc(&row.step), row.completeness, ui::esc(research), ui::esc(&row.questions), ui::esc(&row.draft)
+    )
+}
+
+fn refuse(s: &AppState, issued: &site::Issued, user: Option<&crate::rbac::AuthUser>) -> Option<Response> {
+    let ok = user.map(|u| u.is_active && ROLES.contains(&u.role.as_str())).unwrap_or(false);
+    if ok { return None; }
+    let (status, msg) = if user.is_none() {
+        (StatusCode::UNAUTHORIZED, "Connectez-vous pour ouvrir les ventes.")
+    } else {
+        (StatusCode::FORBIDDEN, "Ce compte ne peut pas ouvrir les ventes.")
+    };
+    Some(render(&s.cfg, status, issued, user, "Ventes — SOLOB",
+        &format!("<article class=\"sheet\"><div class=\"wrap\"><h1>Ventes</h1><p class=\"err\">{}</p></div></article>", ui::esc(msg))))
+}
+
+fn render(cfg: &crate::config::Config, status: StatusCode, issued: &site::Issued, user: Option<&crate::rbac::AuthUser>, title: &str, main: &str) -> Response {
+    let mut res = site::page(status, cfg, site::document(title, "business", &issued.token, user, main), issued);
+    res.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+    res
+}
