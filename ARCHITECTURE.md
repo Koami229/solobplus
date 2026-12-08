@@ -23,7 +23,7 @@ Java (Business) and C++ (the corrector) stay for now. New workflow, domain, Scho
 
 ## SOLOB Flow
 
-The engine lives in `polyglot/flow-python` (`solob_flow`).
+The engine lives in `apps/flow` (`solob_flow`).
 
 - A **definition** is code: steps, and transitions guarded by named rules. `staffing_language_mission` (version 2) is the staffing definition. The same step ids are listed in `workflows/staffing_language_mission.yaml`. The engine still runs the Python definition.
 - An **instance** is a row in `flow_instances` (migration `db/migrations/012_flow_engine.sql`, additive). Context is JSON. An idempotency key makes a second start of the same candidature return the same dossier.
@@ -72,25 +72,25 @@ Forms post without JavaScript. The script only refreshes the status text and sub
 
 ## Local run
 
-Docker (from `polyglot/`, secrets only in an untracked `.env`):
+Docker (from `apps/`, secrets only in an untracked `.env`):
 
 ```bash
-cd polyglot
+cd apps
 printf '%s\n' "POSTGRES_PASSWORD=$(openssl rand -hex 24)" "SESSION_SECRET=$(openssl rand -hex 32)" "SERVICE_SECRET=$(openssl rand -hex 32)" "APP_ENV=development" > .env
 docker compose --env-file .env up --build --wait
 ```
 
 The gateway listens on `http://127.0.0.1:8100`.
 
-Without Docker: PostgreSQL 16, apply `db/migrations/001`–`004`, `012` and `013` (or `cargo run -- migrate` in `polyglot/gateway-rust`), build `polyglot/grading-cpp` (`solob-grade`), then:
+Without Docker: PostgreSQL 16, apply `db/migrations/001`–`004`, `012` and `013` (or `cargo run -- migrate` in `apps/gateway`), build `apps/grading` (`solob-grade`), then:
 
 ```bash
 export APP_ENV=development DATABASE_URL=postgres://solob:solob@127.0.0.1:5432/solob
 export SESSION_SECRET=$(openssl rand -hex 32) SERVICE_SECRET=$(openssl rand -hex 32)
-export GRADER_BIN=$PWD/polyglot/grading-cpp/build/solob-grade MAIL_TRANSPORT=log
-cd polyglot/flow-python && uvicorn solob_flow.app:app --host 127.0.0.1 --port 8103
+export GRADER_BIN=$PWD/apps/grading/build/solob-grade MAIL_TRANSPORT=log
+cd apps/flow && uvicorn solob_flow.app:app --host 127.0.0.1 --port 8103
 # other shell
-cd polyglot/gateway-rust && FLOW_SERVICE_URL=http://127.0.0.1:8103 cargo run
+cd apps/gateway && FLOW_SERVICE_URL=http://127.0.0.1:8103 cargo run
 ```
 
 School (`:8101`) and Business (`:8102`) are not required for this one flow. They remain part of the full compose file.
@@ -99,10 +99,10 @@ School (`:8101`) and Business (`:8102`) are not required for this one flow. They
 
 ```bash
 # engine + flow, needs TEST_DATABASE_ADMIN_URL and the grader binary
-cd polyglot/flow-python && python -m pytest -q
+cd apps/flow && python -m pytest -q
 
 # gateway pages, same admin URL
-cd polyglot/gateway-rust && cargo test --locked
+cd apps/gateway && cargo test --locked
 ```
 
 CI runs both. The archived Next.js jobs are no longer in `.github/workflows/ci.yml`. The archive remains in the tree.

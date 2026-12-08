@@ -1,0 +1,7 @@
+# Allowlist for the repo-root build context of apps/gateway/Dockerfile (BuildKit per-Dockerfile ignore).
+*
+!db/migrations/*.sql
+!apps/gateway/Cargo.toml
+!apps/gateway/Cargo.lock
+!apps/gateway/src/**
+!apps/gateway/fonts/**
