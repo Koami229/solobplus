@@ -17,6 +17,7 @@ MIGRATIONS = [
     ROOT / "db/migrations/014_sales_flow.sql",
     ROOT / "db/migrations/015_architecture_names.sql",
     ROOT / "db/migrations/016_org_rls_roles.sql",
+    ROOT / "db/migrations/017_ai_calls.sql",
 ]
 GRADER = ROOT / "apps/grading/build/solob-grade"
 

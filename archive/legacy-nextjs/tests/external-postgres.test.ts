@@ -33,6 +33,7 @@ describe.skipIf(!enabled)('External PostgreSQL 16 integration (pg.Pool via DATAB
       '014_sales_flow.sql',
       '015_architecture_names.sql',
       '016_org_rls_roles.sql',
+      '017_ai_calls.sql',
     ]);
   });
 
