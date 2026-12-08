@@ -220,7 +220,7 @@ async fn proxy_school(State(s): State<AppState>, Path(p): Path<String>, m: Metho
     let base = s.cfg.school_url.clone();
     proxy(s, "school", rbac::SCHOOL_ROLES, base, p, m, hm, b).await
 }
-/// GET /api/files/{id}: any authenticated role; routed by `stored_files.pillar` (business → Java, otherwise School).
+/// GET /api/files/{id}: any authenticated role; routed by `stored_files.pillar` (business → the business service, otherwise School).
 /// Ownership/visibility is enforced (and denials audited) by the owning service.
 async fn proxy_file(State(s): State<AppState>, Path(id): Path<String>, hm: HeaderMap) -> Result<Response, AppError> {
     if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {

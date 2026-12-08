@@ -85,10 +85,10 @@ services:
     mem_limit: 1g
     cpus: 2
     depends_on: {school: {condition: service_started}}
-  business:  # Java 21 — internal only
+  business:  # Python — internal only. Same HTTP contract as the retired Java process.
     <<: *common
     image: solob-plus/business:local
-    build: ./business
+    build: {context: ., dockerfile: business-python/Dockerfile}
     environment:
       APP_ENV: ${APP_ENV:-production}
       DATABASE_URL: *db_url

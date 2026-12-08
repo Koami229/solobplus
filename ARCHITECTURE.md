@@ -12,14 +12,14 @@ Browser
 gateway-rust (Axum) :8100          the only process exposed to browsers
   │  security headers, CSP script-src 'self', sessions, CSRF, RBAC
   ├──▶ school-python  :8101        School, plus the C++ grader it already calls
-  ├──▶ business-java  :8102        Business (to be replaced by Python over time)
+  ├──▶ business-python :8102       Business projects, matching, tasks, reviews
   └──▶ flow-python    :8103        workflow engine, this staffing flow
            │
            ▼
      PostgreSQL 16    schema, sessions, rate limits, and the job queue
 ```
 
-Java (Business) and C++ (the corrector) stay for now. New workflow, domain, School and AI work goes to Python. A later deployment target is an Ubuntu 24.04 VM behind Cloudflare. That deployment is not part of this tree.
+Business runs as Python. The Java sources stay in `apps/business` so the same characterization suite can be run against them; compose and CI no longer build that service. A later deployment target is an Ubuntu 24.04 VM behind Cloudflare. That deployment is not part of this tree.
 
 ## SOLOB Flow
 
