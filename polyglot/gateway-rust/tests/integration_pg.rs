@@ -52,7 +52,7 @@ async fn migrations_are_idempotent() {
     let Some(pool) = fresh_db().await else { return };
     assert!(db::migrate(&pool).await.unwrap().is_empty());
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM schema_migrations").fetch_one(&pool).await.unwrap();
-    assert_eq!(n, 5);
+    assert_eq!(n, 6);
 }
 
 #[tokio::test]
@@ -97,12 +97,12 @@ async fn cross_origin_and_privileged_registration_refused() {
     let r = appr(pool.clone(), Config::test_default());
     let (st, _, b) = call(&r, post_json("/api/auth", json!({"action":"register","email":"x@e.org","password":"Password123!","fullName":"X Y","role":"student"}), &[("origin", "https://evil.example")])).await;
     assert_eq!(st, StatusCode::FORBIDDEN); assert_eq!(b["error"]["code"], "CSRF_VALIDATION_FAILED");
-    for role in ["admin", "operator", "reviewer", "teacher"] {
+    for role in ["admin", "operator", "reviewer", "teacher", "finance"] {
         let (st, _, b) = call(&r, post_json("/api/auth", json!({"action":"register","email":format!("{role}@e.org"),"password":"Password123!","fullName":"X Y","role":role}), &[])).await;
         assert_eq!(st, StatusCode::FORBIDDEN); assert_eq!(b["error"]["code"], "PRIVILEGED_ROLE_FORBIDDEN");
     }
     let denied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_events WHERE action='USER_REGISTER_PRIVILEGED_ROLE_DENIED'").fetch_one(&pool).await.unwrap();
-    assert_eq!(denied, 4);
+    assert_eq!(denied, 5);
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users").fetch_one(&pool).await.unwrap();
     assert_eq!(n, 0);
 }

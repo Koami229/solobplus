@@ -23,3 +23,14 @@ def start(url: str) -> None:
     if not url or os.environ.get("FLOW_WORKER", "1") == "0":
         return
     threading.Thread(target=loop, args=(url,), name="flow-worker", daemon=True).start()
+
+
+def main() -> None:
+    url = os.environ.get("DATABASE_URL", "")
+    if not url:
+        raise SystemExit("DATABASE_URL is required for the flow worker.")
+    loop(url)
+
+
+if __name__ == "__main__":
+    main()

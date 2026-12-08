@@ -123,7 +123,7 @@ async fn insert_user(pool: &PgPool, cfg: &Config, v: &Value, audit_action: &str,
 
 pub async fn provision_user(pool: &PgPool, cfg: &Config, actor: Option<&AuthUser>, v: &Value, ip: &str) -> Result<AuthUser, AppError> {
     let role = v.get("role").and_then(Value::as_str).unwrap_or("");
-    if role == "admin" || role == "operator" { enforce(pool, actor, &["admin"], "PROVISION_PRIVILEGED_USER").await?; }
+    if role == "admin" || role == "operator" || role == "finance" { enforce(pool, actor, &["admin"], "PROVISION_PRIVILEGED_USER").await?; }
     else { enforce(pool, actor, rbac::OPERATOR_ROLES, "PROVISION_VERIFIED_USER").await?; }
     insert_user(pool, cfg, v, "ADMIN_USER_PROVISIONED", actor, ip).await
 }

@@ -12,8 +12,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 const FLOW_JS: &str = include_str!("assets/flow.js");
-const FLOW_COOKIE: &str = "solob_flow";
+const FLOW_COOKIE: &str = "solob_flow_session";
 const REVIEW_ROLES: &[&str] = &["reviewer", "operator", "admin"];
+const INBOX_ROLES: &[&str] = &["reviewer", "operator", "admin", "finance"];
 
 struct CallError {
     status: u16,
@@ -25,22 +26,15 @@ pub async fn after_talent_application(s: &AppState, inquiry_id: &str) -> Option<
     if inquiry_id.is_empty() || !inquiry_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return None;
     }
-    let token = crypto::random_hex(32);
     let url = format!("{}/v1/inquiries/{inquiry_id}/start", base.trim_end_matches('/'));
     let sent = s.http.post(url)
         .header("x-solob-service-secret", &s.cfg.service_secret)
         .timeout(Duration::from_secs(20))
-        .json(&json!({"accessToken": token}))
+        .json(&json!({}))
         .send()
         .await;
     match sent {
-        Ok(res) if res.status().is_success() => {
-            let mut response = Redirect::to("/staffing/suivi").into_response();
-            if let Ok(cookie) = flow_cookie(&s.cfg, &token) {
-                response.headers_mut().insert(header::SET_COOKIE, cookie);
-            }
-            Some(response)
-        }
+        Ok(res) if res.status().is_success() => Some(Redirect::to("/staffing/suivi").into_response()),
         Ok(res) => {
             tracing::warn!(status = res.status().as_u16(), "flow start rejected");
             None
@@ -71,11 +65,11 @@ pub async fn suivi_get(State(s): State<AppState>, hm: HeaderMap) -> Result<Respo
     }
     let token = flow_token(&hm);
     let main = match token.as_deref().and_then(|t| if token_ok(t) { Some(t) } else { None }) {
-        Some(t) => match load_by_token(&s, t).await? {
+            Some(t) => match load_by_token(&s, t).await? {
             Some(row) => status_main(&issued.token, &row, None),
-            None => code_main(&issued.token, Some("Ce code ne correspond à aucune candidature en cours.")),
+            None => email_main(&issued.token, Some("Cette session ne correspond à aucune candidature en cours.")),
         },
-        None => code_main(&issued.token, None),
+        None => email_main(&issued.token, None),
     };
     Ok(render(&s.cfg, StatusCode::OK, &issued, user.as_ref(), "Suivi — SOLOB", &main, None))
 }
@@ -97,6 +91,7 @@ struct SuiviForm {
     csrf: String,
     command: Option<String>,
     code: Option<String>,
+    email: Option<String>,
     idempotency_key: Option<String>,
 }
 
@@ -111,21 +106,34 @@ pub async fn suivi_post(
         return Ok(render(&s.cfg, StatusCode::from_u16(e.status).unwrap_or(StatusCode::FORBIDDEN), &issued, None, "Suivi — SOLOB",
             &format!("<article class=\"sheet\"><div class=\"wrap\"><p class=\"err\">{}</p></div></article>", ui::esc(&e.message)), None));
     }
+    let client_key = h::client_key(&s.cfg, &hm);
+    if parsed.command.as_deref() == Some("request_code") {
+        let email = parsed.email.clone().unwrap_or_default();
+        rate_limit::enforce(&s.pool, &format!("flow:code:{}", &crypto::sha256_hex(email.trim())[..16]), 5, 900_000).await?;
+        rate_limit::enforce(&s.pool, &format!("flow:codeip:{}", &crypto::sha256_hex(&client_key)[..16]), 5, 900_000).await?;
+        let call = call_flow(&s, "/v1/access/request", None, json!({"email": email, "clientKey": client_key})).await;
+        let user = site::viewer(&s, &hm).await?;
+        let message = match &call {
+            Ok(v) => v["message"].as_str().unwrap_or("Si un dossier correspond à cette adresse, un code a été envoyé."),
+            Err(e) => e.message.as_str(),
+        };
+        return Ok(render(&s.cfg, StatusCode::OK, &issued, user.as_ref(), "Suivi — SOLOB",
+            &code_main(&issued.token, &email, Some(message)), None));
+    }
+    if parsed.command.as_deref() == Some("redeem") {
+        let email = parsed.email.clone().unwrap_or_default();
+        let code = parsed.code.clone().unwrap_or_default();
+        rate_limit::enforce(&s.pool, &format!("flow:redeem:{}", &crypto::sha256_hex(email.trim())[..16]), 5, 900_000).await?;
+        let call = call_flow(&s, "/v1/access/redeem", None, json!({"email": email, "code": code, "clientKey": client_key})).await;
+        return finish_redeem(&s, &hm, &issued, wants_json(&hm), call, &email).await;
+    }
     if parsed.command.as_deref() != Some("submit_test") {
-        let code = parsed.code.unwrap_or_default();
-        if !token_ok(&code) {
-            let user = site::viewer(&s, &hm).await?;
-            return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, user.as_ref(), "Suivi — SOLOB",
-                &code_main(&issued.token, Some("Le code n'est pas valide.")), None));
-        }
-        let mut res = Redirect::to("/staffing/suivi").into_response();
-        if let Ok(cookie) = flow_cookie(&s.cfg, &code) {
-            res.headers_mut().insert(header::SET_COOKIE, cookie);
-        }
-        return Ok(res);
+        let user = site::viewer(&s, &hm).await?;
+        return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, user.as_ref(), "Suivi — SOLOB",
+            &email_main(&issued.token, Some("Indiquez l'adresse de la candidature.")), None));
     }
     let Some(token) = flow_token(&hm).filter(|t| token_ok(t)) else {
-        return Ok(render(&s.cfg, StatusCode::UNAUTHORIZED, &issued, None, "Suivi — SOLOB", &code_main(&issued.token, Some("Ouvrez le suivi avec votre code.")), None));
+        return Ok(render(&s.cfg, StatusCode::UNAUTHORIZED, &issued, None, "Suivi — SOLOB", &email_main(&issued.token, Some("Ouvrez le suivi avec le code reçu par courriel.")), None));
     };
     rate_limit::enforce(&s.pool, &format!("flow:test:{}", &crypto::sha256_hex(&token)[..16]), 8, 3_600_000).await?;
     let mut answers = serde_json::Map::new();
@@ -156,12 +164,13 @@ pub async fn inbox_get(State(s): State<AppState>, hm: HeaderMap) -> Result<Respo
         return Ok(render(&s.cfg, StatusCode::SERVICE_UNAVAILABLE, &issued, user.as_ref(), "Approbations — SOLOB", &missing(), None));
     }
     let rows = load_inbox(&s).await?;
-    Ok(render(&s.cfg, StatusCode::OK, &issued, user.as_ref(), "Approbations — SOLOB", &inbox_main(&issued.token, &rows, None), None))
+    let role = user.as_ref().map(|u| u.role.as_str()).unwrap_or("");
+    Ok(render(&s.cfg, StatusCode::OK, &issued, user.as_ref(), "Approbations — SOLOB", &inbox_main(&issued.token, &rows, None, role), None))
 }
 
 pub async fn inbox_json(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
     let user = site::viewer(&s, &hm).await?;
-    if user.as_ref().map(|u| REVIEW_ROLES.contains(&u.role.as_str()) && u.is_active) != Some(true) {
+    if user.as_ref().map(|u| INBOX_ROLES.contains(&u.role.as_str()) && u.is_active) != Some(true) {
         return Ok(json_response(StatusCode::FORBIDDEN, json!({"ok": false, "message": "Accès refusé."})));
     }
     if !flow_ready(&s).await? {
@@ -184,7 +193,8 @@ pub async fn inbox_item(State(s): State<AppState>, hm: HeaderMap, Path(id): Path
     let Some(row) = load_instance(&s, &id).await? else {
         return Ok(render(&s.cfg, StatusCode::NOT_FOUND, &issued, user.as_ref(), "Approbation — SOLOB", &missing_item(), None));
     };
-    Ok(render(&s.cfg, StatusCode::OK, &issued, user.as_ref(), "Approbation — SOLOB", &detail_main(&issued.token, &row, None), None))
+    let role = user.as_ref().map(|u| u.role.as_str()).unwrap_or("");
+    Ok(render(&s.cfg, StatusCode::OK, &issued, user.as_ref(), "Approbation — SOLOB", &detail_main(&issued.token, &row, None, role), None))
 }
 
 pub async fn inbox_decision(
@@ -198,7 +208,7 @@ pub async fn inbox_decision(
     let Some(u) = user.as_ref() else {
         return Ok(refuse(&s, &issued, None).unwrap());
     };
-    if !u.is_active || !REVIEW_ROLES.contains(&u.role.as_str()) {
+    if !u.is_active || !INBOX_ROLES.contains(&u.role.as_str()) {
         return Ok(refuse(&s, &issued, Some(u)).unwrap());
     }
     let csrf = f.get("csrf").map(String::as_str).unwrap_or("");
@@ -209,13 +219,47 @@ pub async fn inbox_decision(
         return Ok(render(&s.cfg, StatusCode::NOT_FOUND, &issued, Some(u), "Approbation — SOLOB", &missing_item(), None));
     }
     let decision = f.get("decision").map(String::as_str).unwrap_or("");
-    if decision != "approve" && decision != "reject" {
+    if decision != "approve" && decision != "reject" && decision != "save_amount" {
         return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Approbation — SOLOB",
-            &detail_or_error(&s, &issued.token, &id, Some("Choisissez approuver ou refuser.")).await?, None));
+            &detail_or_error(&s, &issued.token, &id, Some("Choisissez approuver, refuser, ou enregistrer le montant."), u.role.as_str()).await?, None));
     }
+    let Some(row) = load_instance(&s, &id).await? else {
+        return Ok(render(&s.cfg, StatusCode::NOT_FOUND, &issued, Some(u), "Approbation — SOLOB", &missing_item(), None));
+    };
     rate_limit::enforce(&s.pool, &format!("flow:decision:{}", u.id), 30, 60_000).await?;
     let reason = f.get("reason").cloned().unwrap_or_default();
     let idem = f.get("idempotency_key").cloned().filter(|s| s.len() <= 80).unwrap_or_else(|| crypto::random_hex(16));
+    if row.step == "finance_amount" {
+        if u.role != "finance" && !(u.role == "admin" && decision == "save_amount") {
+            return Ok(render(&s.cfg, StatusCode::FORBIDDEN, &issued, Some(u), "Approbation — SOLOB",
+                &detail_main(&issued.token, &row, Some("Seul le rôle Comptabilité et Finance approuve un montant."), u.role.as_str()), None));
+        }
+        if let Some(raw) = f.get("amount_cents").map(|v| v.trim()).filter(|v| !v.is_empty()) {
+            let Ok(cents) = raw.parse::<i64>() else {
+                return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Approbation — SOLOB",
+                    &detail_main(&issued.token, &row, Some("Le montant est un entier de cents, saisi par une personne."), u.role.as_str()), None));
+            };
+            if cents < 0 {
+                return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Approbation — SOLOB",
+                    &detail_main(&issued.token, &row, Some("Le montant est un entier de cents, saisi par une personne."), u.role.as_str()), None));
+            }
+            let saved = call_flow(&s, "/v1/commands", Some(u), json!({
+                "command": "set_amount",
+                "instanceId": id,
+                "amountCents": cents,
+                "idempotencyKey": format!("amount:{id}:{idem}"),
+            })).await;
+            if let Err(e) = saved {
+                return finish_call(&s, &hm, &issued, wants_json(&hm), Err(e), Some(&id)).await;
+            }
+        }
+        if decision == "save_amount" {
+            return finish_call(&s, &hm, &issued, wants_json(&hm), Ok(json!({"ok": true})), Some(&id)).await;
+        }
+    } else if !REVIEW_ROLES.contains(&u.role.as_str()) || decision == "save_amount" {
+        return Ok(render(&s.cfg, StatusCode::FORBIDDEN, &issued, Some(u), "Approbation — SOLOB",
+            &detail_main(&issued.token, &row, Some("Cette décision n'est pas ouverte pour ce rôle."), u.role.as_str()), None));
+    }
     let call = call_flow(&s, "/v1/commands", Some(u), json!({
         "command": decision,
         "instanceId": id,
@@ -254,15 +298,16 @@ async fn finish_call(
             if json_mode {
                 return Ok(json_response(status, json!({"ok": false, "message": e.message})));
             }
+            let role = user.as_ref().map(|u| u.role.as_str()).unwrap_or("");
             let main = if let Some(id) = item_id {
-                detail_or_error(s, &issued.token, id, Some(&e.message)).await?
+                detail_or_error(s, &issued.token, id, Some(&e.message), role).await?
             } else {
                 match flow_token(hm).as_deref().filter(|t| token_ok(t)) {
                     Some(t) => match load_by_token(s, t).await? {
                         Some(row) => status_main(&issued.token, &row, Some(&e.message)),
-                        None => code_main(&issued.token, Some(&e.message)),
+                        None => email_main(&issued.token, Some(&e.message)),
                     },
-                    None => code_main(&issued.token, Some(&e.message)),
+                    None => email_main(&issued.token, Some(&e.message)),
                 }
             };
             Ok(render(&s.cfg, status, issued, user.as_ref(), "SOLOB Flow", &main, None))
@@ -275,6 +320,7 @@ fn serde_urlencoded_from(f: &HashMap<String, String>) -> SuiviForm {
         csrf: f.get("csrf").cloned().unwrap_or_default(),
         command: f.get("command").cloned(),
         code: f.get("code").cloned(),
+        email: f.get("email").cloned(),
         idempotency_key: f.get("idempotency_key").cloned(),
     }
 }
@@ -306,12 +352,12 @@ async fn call_flow(s: &AppState, path: &str, user: Option<&crate::rbac::AuthUser
 }
 
 fn refuse(s: &AppState, issued: &site::Issued, user: Option<&crate::rbac::AuthUser>) -> Option<Response> {
-    let ok = user.map(|u| u.is_active && REVIEW_ROLES.contains(&u.role.as_str())).unwrap_or(false);
+    let ok = user.map(|u| u.is_active && INBOX_ROLES.contains(&u.role.as_str())).unwrap_or(false);
     if ok {
         return None;
     }
     let (status, msg) = if user.is_none() {
-        (StatusCode::UNAUTHORIZED, "Connectez-vous avec un compte relecteur, opérateur ou administrateur.")
+        (StatusCode::UNAUTHORIZED, "Connectez-vous avec un compte relecteur, opérateur, administrateur ou comptabilité.")
     } else {
         (StatusCode::FORBIDDEN, "Ce compte ne peut pas ouvrir la file d'approbation.")
     };
@@ -347,9 +393,10 @@ fn json_response(status: StatusCode, v: Value) -> Response {
     res
 }
 
-fn flow_cookie(cfg: &crate::config::Config, token: &str) -> Result<axum::http::HeaderValue, ()> {
-    let sec = if cfg.production || cfg.https { "; Secure" } else { "" };
-    axum::http::HeaderValue::from_str(&format!("{FLOW_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000{sec}")).map_err(|_| ())
+fn flow_cookie(_cfg: &crate::config::Config, token: &str) -> Result<axum::http::HeaderValue, ()> {
+    axum::http::HeaderValue::from_str(&format!(
+        "{FLOW_COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200"
+    )).map_err(|_| ())
 }
 
 fn flow_token(hm: &HeaderMap) -> Option<String> {
@@ -369,7 +416,7 @@ fn wants_json(hm: &HeaderMap) -> bool {
 }
 
 async fn flow_ready(s: &AppState) -> Result<bool, AppError> {
-    let ok: bool = sqlx::query_scalar("SELECT to_regclass('public.flow_instances') IS NOT NULL")
+    let ok: bool = sqlx::query_scalar("SELECT to_regclass('public.flow_access_sessions') IS NOT NULL")
         .fetch_one(&s.pool).await?;
     Ok(ok)
 }
@@ -405,8 +452,12 @@ fn summary(row: &FlowRow) -> String {
                 "En attente d'une revue. La langue n'est pas vérifiée : une approbation ne peut pas créer d'affectation.".into()
             }
         }
+        "finance_amount" => "En attente de la comptabilité. Le montant en cents USD est saisi par une personne, puis approuvé par le rôle Comptabilité et Finance. Aucun seuil de montant n'est appliqué.".into(),
         "assign_mission" => "L'affectation à la mission est en cours.".into(),
-        "done" => "Approuvée. La personne est affectée à une mission interne. Aucun montant n'est configuré.".into(),
+        "done" => {
+            let cents = ctx.get("amount_cents").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_else(|| "—".into());
+            format!("Approuvée. Mission interne affectée. Montant approuvé par la comptabilité : {cents} cents USD. Aucun virement n'est lancé.")
+        }
         "rejected" => {
             let reason = ctx.get("decision_reason").and_then(|v| v.as_str()).unwrap_or("");
             format!("Refusée. Motif : {reason}")
@@ -437,9 +488,9 @@ async fn load_by_token(s: &AppState, token: &str) -> Result<Option<FlowRow>, App
         "SELECT i.id, i.status, i.current_step AS step, i.context::text AS context_text, \
          COALESCE(q.full_name, '') AS full_name, COALESCE(q.email, '') AS email, \
          COALESCE(q.languages, '') AS languages, COALESCE(q.skills, '') AS skills, COALESCE(q.message, '') AS message \
-         FROM flow_instances i JOIN flow_access_tokens t ON t.instance_id = i.id \
+         FROM flow_instances i JOIN flow_access_sessions t ON t.instance_id = i.id \
          LEFT JOIN public_inquiries q ON q.id = i.subject_id \
-         WHERE t.token_hash = $1 AND t.expires_at > now()",
+         WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND t.expires_at > now()",
     )
     .bind(hash)
     .fetch_optional(&s.pool)
@@ -482,18 +533,36 @@ fn missing_item() -> String {
     "<article class=\"sheet\"><div class=\"wrap\"><h1>Dossier introuvable</h1><p><a href=\"/staffing/approbations\">Retour à la file</a></p></div></article>".into()
 }
 
-fn code_main(csrf: &str, err: Option<&str>) -> String {
+fn email_main(csrf: &str, err: Option<&str>) -> String {
     let err = err.map(|m| format!("<p class=\"err\" role=\"alert\">{}</p>", ui::esc(m))).unwrap_or_default();
     format!(
         "<article class=\"sheet\"><div class=\"wrap\" id=\"flow-status\"><p class=\"eyebrow\">Staffing</p>\
 <h1>Suivi de candidature</h1>\
-<p class=\"lede\">Le code a été remis au moment de l'envoi. Il ne circule pas dans l'adresse de la page.</p>{err}\
+<p class=\"lede\">Aucun mot de passe. Indiquez l'adresse de la candidature. Si un dossier correspond, un code à usage unique est envoyé. Il expire dans 15 minutes.</p>{err}\
 <form class=\"form\" method=\"post\" action=\"/staffing/suivi\" data-flow>\
 <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
-<label>Code de suivi<input name=\"code\" required maxlength=\"200\" autocomplete=\"off\"></label>\
-<button class=\"btn\" type=\"submit\">Ouvrir le dossier</button>\
+<input type=\"hidden\" name=\"command\" value=\"request_code\">\
+<label>Adresse de la candidature<input name=\"email\" type=\"email\" required maxlength=\"200\" autocomplete=\"email\"></label>\
+<button class=\"btn\" type=\"submit\">Recevoir un code</button>\
 <p data-flow-result></p></form></div></article>",
         ui::esc(csrf)
+    )
+}
+
+fn code_main(csrf: &str, email: &str, err: Option<&str>) -> String {
+    let err = err.map(|m| format!("<p class=\"note\" role=\"status\">{}</p>", ui::esc(m))).unwrap_or_default();
+    format!(
+        "<article class=\"sheet\"><div class=\"wrap\" id=\"flow-status\"><p class=\"eyebrow\">Staffing</p>\
+<h1>Code à usage unique</h1>{err}\
+<form class=\"form\" method=\"post\" action=\"/staffing/suivi\" data-flow>\
+<input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+<input type=\"hidden\" name=\"command\" value=\"redeem\">\
+<input type=\"hidden\" name=\"email\" value=\"{}\">\
+<label>Code reçu par courriel<input name=\"code\" required maxlength=\"32\" autocomplete=\"one-time-code\" inputmode=\"text\"></label>\
+<button class=\"btn\" type=\"submit\">Ouvrir le dossier</button>\
+<p data-flow-result></p></form></div></article>",
+        ui::esc(csrf),
+        ui::esc(email.trim())
     )
 }
 
@@ -508,10 +577,10 @@ fn status_main(csrf: &str, row: &FlowRow, err: Option<&str>) -> String {
     } else {
         format!("<p>Tâche : <code>{}</code></p>", ui::esc(task))
     };
-    let gate = if row.step == "done" {
-        "<p>Le seuil d'approbation en francs CFA n'est pas configuré. Aucun montant n'est appliqué.</p>"
-    } else {
-        ""
+    let remaining = row.context.get("attempts_remaining").and_then(|v| v.as_i64());
+    let attempts = match remaining {
+        Some(n) => format!("<p>Tentatives restantes : <strong>{n}</strong> sur 2.</p>"),
+        None => "<p>Deux tentatives au plus. Le refus automatique n'intervient qu'après le second échec.</p>".into(),
     };
     let form = if row.step == "await_test" { test_form(csrf, row) } else { String::new() };
     format!(
@@ -519,8 +588,9 @@ fn status_main(csrf: &str, row: &FlowRow, err: Option<&str>) -> String {
 <h1>Votre candidature</h1>{err}\
 <p id=\"flow-live\">{}</p>\
 <p>Langue retenue pour le contrôle : <strong>{}</strong>. Vérifiée : <strong>{}</strong>. Note : {}.</p>\
-{task_line}{gate}\
-<p class=\"note\">Le contrôle est corrigé par le moteur School. Ce n'est pas une certification externe. Une mission n'est ouverte qu'après une approbation humaine, et seulement si la langue est vérifiée.</p>\
+{attempts}\
+{task_line}\
+<p class=\"note\">Le contrôle est corrigé par le moteur School. Ce n'est pas une certification externe. Une mission n'est ouverte que si la langue est vérifiée, qu'une personne approuve la candidature, puis que la comptabilité approuve le montant en dollars.</p>\
 {form}</div></article>",
         ui::esc(&summary(row)),
         ui::esc(code),
@@ -560,7 +630,7 @@ fn test_form(csrf: &str, row: &FlowRow) -> String {
     )
 }
 
-fn inbox_main(csrf: &str, rows: &[FlowRow], err: Option<&str>) -> String {
+fn inbox_main(csrf: &str, rows: &[FlowRow], err: Option<&str>, role: &str) -> String {
     let err = err.map(|m| format!("<p class=\"err\">{}</p>", ui::esc(m))).unwrap_or_default();
     let pending = rows.iter().filter(|r| r.status == "waiting_human").count();
     let mut cards = String::new();
@@ -568,22 +638,22 @@ fn inbox_main(csrf: &str, rows: &[FlowRow], err: Option<&str>) -> String {
         cards.push_str("<p>Aucune candidature dans le flux.</p>");
     }
     for row in rows {
-        cards.push_str(&card(csrf, row));
+        cards.push_str(&card(csrf, row, role));
     }
     format!(
         "<article class=\"sheet\"><div class=\"wrap\" id=\"flow-inbox\"><p class=\"eyebrow\">Staffing</p>\
 <h1>File d'approbation</h1>{err}\
 <p>En attente : <strong id=\"flow-inbox-count\">{pending}</strong>.</p>\
-<p class=\"lede\">Une affectation n'est créée que si la langue a été vérifiée par le contrôle School et qu'une personne approuve. Le seuil en francs CFA n'est pas configuré.</p>\
+<p class=\"lede\">Une affectation n'est créée que si la langue a été vérifiée, qu'une personne approuve la candidature, puis que le rôle Comptabilité et Finance approuve le montant en cents USD. Aucun seuil de montant n'est appliqué.</p>\
 {cards}</div></article>"
     )
 }
 
-fn card(csrf: &str, row: &FlowRow) -> String {
+fn card(csrf: &str, row: &FlowRow, role: &str) -> String {
     let verified = if row.context.get("language_verified").and_then(|v| v.as_bool()).unwrap_or(false) { "oui" } else { "non" };
     let code = row.context.get("language_code").and_then(|v| v.as_str()).unwrap_or("—");
     let score = score_text(row);
-    let form = if row.step == "human_review" { decision_form(csrf, &row.id) } else { String::new() };
+    let form = action_form(csrf, row, role);
     format!(
         "<section class=\"sheet\" data-flow-card data-state=\"{}\">\
 <h2><a href=\"/staffing/approbations/{}\">{}</a></h2>\
@@ -597,6 +667,41 @@ fn card(csrf: &str, row: &FlowRow) -> String {
         verified,
         ui::esc(&score),
         ui::esc(&row.skills)
+    )
+}
+
+fn action_form(csrf: &str, row: &FlowRow, role: &str) -> String {
+    if row.step == "human_review" && REVIEW_ROLES.contains(&role) {
+        return decision_form(csrf, &row.id);
+    }
+    if row.step == "finance_amount" && role == "finance" {
+        return finance_form(csrf, &row.id, true);
+    }
+    if row.step == "finance_amount" && role == "admin" {
+        return finance_form(csrf, &row.id, false);
+    }
+    String::new()
+}
+
+fn finance_form(csrf: &str, id: &str, can_approve: bool) -> String {
+    let buttons = if can_approve {
+        "<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"approve\">Approuver le montant</button>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"reject\">Refuser</button>"
+    } else {
+        "<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"save_amount\">Enregistrer le montant</button>\
+<p class=\"note\">L'enregistrement ne vaut pas approbation. Seul le rôle Comptabilité et Finance approuve un montant. Ce partage de la saisie n'est pas tranché par le propriétaire.</p>"
+    };
+    format!(
+        "<form class=\"form\" method=\"post\" action=\"/staffing/approbations/{}/decision\" data-flow>\
+<input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+<input type=\"hidden\" name=\"idempotency_key\" value=\"{}\">\
+<label>Montant en cents USD, saisi par une personne<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\"></label>\
+<label>Motif, obligatoire en cas de refus<textarea name=\"reason\" maxlength=\"2000\"></textarea></label>\
+{buttons}\
+<p data-flow-result></p></form>",
+        ui::esc(id),
+        ui::esc(csrf),
+        ui::esc(&crypto::random_hex(16))
     )
 }
 
@@ -615,9 +720,9 @@ fn decision_form(csrf: &str, id: &str) -> String {
     )
 }
 
-fn detail_main(csrf: &str, row: &FlowRow, err: Option<&str>) -> String {
+fn detail_main(csrf: &str, row: &FlowRow, err: Option<&str>, role: &str) -> String {
     let err = err.map(|m| format!("<p class=\"err\" role=\"alert\">{}</p>", ui::esc(m))).unwrap_or_default();
-    let form = if row.step == "human_review" { decision_form(csrf, &row.id) } else { String::new() };
+    let form = action_form(csrf, row, role);
     format!(
         "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Staffing</p>\
 <h1>{}</h1>{err}<p id=\"flow-live\">{}</p>\
@@ -631,9 +736,45 @@ fn detail_main(csrf: &str, row: &FlowRow, err: Option<&str>) -> String {
     )
 }
 
-async fn detail_or_error(s: &AppState, csrf: &str, id: &str, err: Option<&str>) -> Result<String, AppError> {
+async fn detail_or_error(s: &AppState, csrf: &str, id: &str, err: Option<&str>, role: &str) -> Result<String, AppError> {
     Ok(match load_instance(s, id).await? {
-        Some(row) => detail_main(csrf, &row, err),
+        Some(row) => detail_main(csrf, &row, err, role),
         None => missing_item(),
     })
+}
+
+async fn finish_redeem(
+    s: &AppState,
+    hm: &HeaderMap,
+    issued: &site::Issued,
+    json_mode: bool,
+    call: Result<Value, CallError>,
+    email: &str,
+) -> Result<Response, AppError> {
+    let user = site::viewer(s, hm).await?;
+    match call {
+        Ok(v) => {
+            let token = v["sessionToken"].as_str().unwrap_or("");
+            let cookie = flow_cookie(&s.cfg, token).ok();
+            if json_mode {
+                let mut res = json_response(StatusCode::OK, json!({"ok": true, "reload": true, "message": "Dossier ouvert."}));
+                if let Some(c) = cookie {
+                    res.headers_mut().insert(header::SET_COOKIE, c);
+                }
+                return Ok(res);
+            }
+            let mut res = Redirect::to("/staffing/suivi").into_response();
+            if let Some(c) = cookie {
+                res.headers_mut().insert(header::SET_COOKIE, c);
+            }
+            Ok(res)
+        }
+        Err(e) => {
+            let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            if json_mode {
+                return Ok(json_response(status, json!({"ok": false, "message": e.message})));
+            }
+            Ok(render(&s.cfg, status, issued, user.as_ref(), "Suivi — SOLOB", &code_main(&issued.token, email, Some(&e.message)), None))
+        }
+    }
 }

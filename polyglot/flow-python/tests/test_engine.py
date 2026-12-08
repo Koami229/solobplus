@@ -17,7 +17,7 @@ def test_definition_is_a_dag_covering_every_step():
     assert STAFFING.start == "intake"
     assert set(STAFFING.steps) == {
         "intake", "assign_test", "await_test", "record_result", "human_review",
-        "assign_mission", "notify_rejection", "done", "rejected",
+        "finance_amount", "assign_mission", "notify_rejection", "done", "rejected",
     }
 
 
@@ -37,11 +37,34 @@ def test_approve_without_a_verified_language_is_refused():
     assert "n'est pas vérifiée" in UNVERIFIED_MSG
 
 
-def test_approve_with_a_verified_language_reaches_assignment():
+def test_approve_with_a_verified_language_waits_for_finance():
     inst = decide(STAFFING, _inst(language_verified=True), "approve", "", {"approved_by": "usr_r"})
-    assert inst.current_step == "assign_mission"
-    assert inst.status == "running"
+    assert inst.current_step == "finance_amount"
+    assert inst.status == "waiting_human"
     assert inst.context["approved_by"] == "usr_r"
+
+
+def test_finance_approval_needs_a_human_amount_and_then_assigns():
+    waiting = _inst(step="finance_amount", language_verified=True, amount_cents=None)
+    with pytest.raises(FlowError) as caught:
+        decide(STAFFING, waiting, "approve", "", {"finance_approved_by": "usr_f"})
+    assert caught.value.code == "AMOUNT_REQUIRED"
+    ready = _inst(step="finance_amount", language_verified=True, amount_cents=1500, currency="USD")
+    moved = decide(STAFFING, ready, "approve", "", {"finance_approved_by": "usr_f"})
+    assert moved.current_step == "assign_mission"
+    assert moved.context["amount_cents"] == 1500
+
+
+def test_a_failed_attempt_can_be_retaken_once():
+    first = _inst(step="record_result", status="running", language_verified=False, attempts_used=0)
+    retake = after_handler(STAFFING, first, {"language_verified": False, "attempts_used": 1, "test_assigned": False})
+    assert retake.current_step == "assign_test"
+    second = _inst(step="record_result", status="running", language_verified=False, attempts_used=1)
+    stopped = after_handler(
+        STAFFING, second,
+        {"language_verified": False, "attempts_used": 2, "test_assigned": False, "decision_reason": "deux tentatives"},
+    )
+    assert stopped.current_step == "notify_rejection"
 
 
 def test_reject_requires_a_reason_and_then_notifies():
@@ -68,12 +91,23 @@ def test_scored_step_drops_the_answers_from_context():
     assert moved.context["language_verified"] is True
 
 
-def test_amount_gate_treats_empty_as_unset_and_never_invents_a_threshold():
-    assert amount_gate(None, 0) == "unset"
-    assert amount_gate("  ", 0) == "unset"
-    assert amount_gate("pas-un-nombre", 0) == "invalid"
-    assert amount_gate("0", 0) == "within"
-    assert amount_gate("0", 1) == "exceeds"
+def test_amount_gate_is_not_used_for_decisions():
+    assert amount_gate(None, 0) == "not_used"
+    assert amount_gate("0", 1) == "not_used"
+
+
+def test_yaml_definition_names_the_same_steps():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[3] / "workflows" / "staffing_language_mission.yaml").read_text()
+    named = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- id:"):
+            named.append(stripped.split(":", 1)[1].strip())
+    assert named == [
+        "intake", "assign_test", "await_test", "record_result", "human_review",
+        "finance_amount", "assign_mission", "notify_rejection", "done", "rejected",
+    ]
 
 
 def test_language_test_states_the_terms_the_grader_looks_for():

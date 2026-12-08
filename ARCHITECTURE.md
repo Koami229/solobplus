@@ -1,6 +1,6 @@
 # SOLOB — architecture
 
-SOLOB is an enterprise AI workflow platform: **AI proposes, rules decide, a human validates**. The company runs that platform on its own operations first (Business, Staffing, School, Finance, Support, Procurement). This document describes the stack that is actually in the tree. The old Next.js application is archived under `archive/legacy-nextjs/` and is not deployed.
+SOLOB is an enterprise AI workflow platform: **AI proposes, rules decide, a human validates**. The company runs that platform on its own operations first (Business, Staffing, School, Finance, Support, Procurement). This document describes the stack that is actually in the tree. The approved target architecture is [docs/ARCHITECTURE-SOLOB-FLOW.md](docs/ARCHITECTURE-SOLOB-FLOW.md). Where that document and a later owner decision disagree, the later decision is what the code does: no amount threshold, every amount approved by Comptabilité et Finance, USD first, two language-test attempts, passwordless one-time email codes. The old Next.js application is archived under `archive/legacy-nextjs/` and is not deployed.
 
 ## Shape
 
@@ -25,7 +25,7 @@ Java (Business) and C++ (the corrector) stay for now. New workflow, domain, Scho
 
 The engine lives in `polyglot/flow-python` (`solob_flow`).
 
-- A **definition** is code: steps, and transitions guarded by named rules. `staffing_language_mission` (version 1) is the first definition.
+- A **definition** is code: steps, and transitions guarded by named rules. `staffing_language_mission` (version 2) is the staffing definition. The same step ids are listed in `workflows/staffing_language_mission.yaml`. The engine still runs the Python definition.
 - An **instance** is a row in `flow_instances` (migration `db/migrations/012_flow_engine.sql`, additive). Context is JSON. An idempotency key makes a second start of the same candidature return the same dossier.
 - **System steps** run inside a Postgres transaction and are claimed through `flow_jobs` (`FOR UPDATE`, attempts, dead-letter after the max). A crash mid-step rolls back the side effects; the worker retries.
 - **Human steps** open a row in `flow_approvals`. Approve and reject are audited in `flow_events` and, for the language rule, in `audit_events`.
@@ -35,28 +35,25 @@ The engine lives in `polyglot/flow-python` (`solob_flow`).
 ### The staffing flow
 
 1. A person posts the existing form `POST /staffing/candidater`. The candidature is stored in `public_inquiries` even if Flow is down.
-2. When `FLOW_SERVICE_URL` is set, the gateway asks Flow to start the dossier and sets an HttpOnly cookie `solob_flow`. The token is not put in the URL.
-3. Flow opens a School exercise (`school_exercises`) and scores the copy with the existing C++ binary (`solob-grade`, protocol `SOLOBGRADE1`). The pass mark is the existing `talent_assessments.passing_score` default, **75**, which is also the grader's "strong" band. The page says this is an automatic check, not an external certificate.
-4. A passed check records `LANGUAGE_PROFICIENCY` with `passed = true`. A failed check does not.
-5. A reviewer, operator or admin decides in `/staffing/approbations`. **Approve is refused while the language is not verified** (`UNVERIFIED_LANGUAGE_PROFICIENCY`, audit `TASK_ASSIGNMENT_BLOCKED_UNVERIFIED_LANGUAGE`). No task row is written.
-6. On approval, Flow creates an internal staffing mission and assigns the person. Compensation is **0 XOF** because no amount is configured. The provider mode stays `DISABLED_NO_LIVE_TRANSFER`.
-7. On rejection, a notification stores the reason. The person sees the same reason on `/staffing/suivi`.
+2. When `FLOW_SERVICE_URL` is set, the gateway asks Flow to start the dossier. It does not set a long-lived cookie. The person opens `/staffing/suivi` with the email used on the form.
+3. Flow sends a one-time code if that address has a staffing dossier. The reply is the same when it does not. The code lasts 15 minutes, is stored as a SHA-256 hash, is compared in constant time, and works once. Five failures in 15 minutes for that email or that client key stop further checks. The session cookie is `solob_flow_session`: HttpOnly, Secure, SameSite=Strict, rotated on each successful code. Nothing in the URL carries the code.
+4. Mail transport is `MAIL_TRANSPORT=log` (development and test: the message is written to the log and to `flow_outbox`) or `MAIL_TRANSPORT=smtp` with `SMTP_HOST`, `SMTP_PORT` (default 587), `MAIL_FROM`, and optional `SMTP_USERNAME` / `SMTP_PASSWORD`. Those values are never invented. `MAIL_TRANSPORT=log` is refused when `APP_ENV=production`.
+5. Flow opens a School exercise (`school_exercises`) and scores the copy with the existing C++ binary (`solob-grade`, protocol `SOLOBGRADE1`). The pass mark is the existing `talent_assessments.passing_score` default, **75**, which is also the grader's "strong" band. The page says this is an automatic check, not an external certificate.
+6. Each attempt is a row in `flow_attempts` (score and time). A person may sit the check twice. The first failure returns them to a new exercise. The second failure rejects the dossier and stores the reason. The tracking page shows how many attempts remain. A passed check records `LANGUAGE_PROFICIENCY` with `passed = true`. No assignment exists without that pass.
+7. A reviewer, operator or admin decides the candidature in `/staffing/approbations`. **Approve is refused while the language is not verified** (`UNVERIFIED_LANGUAGE_PROFICIENCY`, audit `TASK_ASSIGNMENT_BLOCKED_UNVERIFIED_LANGUAGE`). No task row is written.
+8. Approval of the person opens a finance step. The amount is an integer of USD cents typed by a person. The role `finance` (Comptabilité et Finance) is the only role that can approve it. An administrator may type the amount and cannot approve it. That split is recorded here because the owner has not decided whether the finance role alone should also be the only editor. There is no amount threshold. The older `flow_config` keys stay NULL and are not read.
+9. After the finance approval, Flow creates an internal mission on the organization **SOLOB Staffing** and assigns the person. The task and the compensation row use the typed USD amount. The provider mode stays `DISABLED_NO_LIVE_TRANSFER`. Audit rows `AMOUNT_ENTERED` and `AMOUNT_DECIDED` store who acted and when.
+10. On rejection, a notification stores the reason. The person sees the same reason on `/staffing/suivi`.
 
-Thresholds in CFA francs are rows in `flow_config`, inserted with `value_text` NULL:
-
-- `approval.amount.staffing_mission_xof`
-- `approval.amount.procurement_xof`
-- `approval.amount.finance_payout_xof`
-
-NULL means unset. The engine does not substitute a number. The other two keys exist for later Finance and Procurement flows; nothing reads them yet.
+Currency of record for new amounts is `amounts.currency = USD` in `flow_config`. Further USD threshold keys exist and are NULL. They are not consulted.
 
 ## Gateway pages
 
 | Path | Who |
 |---|---|
 | `/staffing/candidater` | public form (unchanged fields) |
-| `/staffing/suivi` | the candidate, cookie or a code they paste |
-| `/staffing/approbations` | reviewer, operator, admin |
+| `/staffing/suivi` | the candidate, after a one-time email code |
+| `/staffing/approbations` | reviewer, operator, admin, and finance for the amount |
 | `/static/flow.js` | self-hosted; no inline script |
 
 Forms post without JavaScript. The script only refreshes the status text and submits the decision in place. CSP stays `script-src 'self'`.
@@ -73,12 +70,12 @@ docker compose --env-file .env up --build --wait
 
 The gateway listens on `http://127.0.0.1:8100`.
 
-Without Docker: PostgreSQL 16, apply `db/migrations/001`–`004` and `012` (or `cargo run -- migrate` in `polyglot/gateway-rust`), build `polyglot/grading-cpp` (`solob-grade`), then:
+Without Docker: PostgreSQL 16, apply `db/migrations/001`–`004`, `012` and `013` (or `cargo run -- migrate` in `polyglot/gateway-rust`), build `polyglot/grading-cpp` (`solob-grade`), then:
 
 ```bash
 export APP_ENV=development DATABASE_URL=postgres://solob:solob@127.0.0.1:5432/solob
 export SESSION_SECRET=$(openssl rand -hex 32) SERVICE_SECRET=$(openssl rand -hex 32)
-export GRADER_BIN=$PWD/polyglot/grading-cpp/build/solob-grade
+export GRADER_BIN=$PWD/polyglot/grading-cpp/build/solob-grade MAIL_TRANSPORT=log
 cd polyglot/flow-python && uvicorn solob_flow.app:app --host 127.0.0.1 --port 8103
 # other shell
 cd polyglot/gateway-rust && FLOW_SERVICE_URL=http://127.0.0.1:8103 cargo run
@@ -96,4 +93,4 @@ cd polyglot/flow-python && python -m pytest -q
 cd polyglot/gateway-rust && cargo test --locked
 ```
 
-CI runs both, and still runs the archived Next.js jobs. Those jobs apply `db/migrations/*.sql`, including `012`.
+CI runs both. The archived Next.js jobs are no longer in `.github/workflows/ci.yml`. The archive remains in the tree.

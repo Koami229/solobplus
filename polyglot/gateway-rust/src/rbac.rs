@@ -1,9 +1,10 @@
 use serde::Serialize;
 use crate::error::AppError;
 
-pub const ALL_ROLES: &[&str] = &["student", "teacher", "org_client", "contributor", "reviewer", "operator", "admin"];
+pub const ALL_ROLES: &[&str] = &["student", "teacher", "org_client", "contributor", "reviewer", "operator", "admin", "finance"];
 pub const PUBLIC_SELF_REGISTER_ROLES: &[&str] = &["student", "org_client", "contributor"];
-pub const PRIVILEGED_OR_VERIFIED_ROLES: &[&str] = &["admin", "operator", "reviewer", "teacher"];
+pub const PRIVILEGED_OR_VERIFIED_ROLES: &[&str] = &["admin", "operator", "reviewer", "teacher", "finance"];
+pub const FINANCE_ROLE: &str = "finance";
 pub const SCHOOL_ROLES: &[&str] = &["student", "teacher", "admin"];
 pub const BUSINESS_ROLES: &[&str] = &["org_client", "contributor", "reviewer", "operator", "admin"];
 pub const OPERATOR_ROLES: &[&str] = &["operator", "admin"];
@@ -12,6 +13,7 @@ pub fn pillar_for_role(role: &str) -> &'static str {
     match role {
         "student" | "teacher" => "school",
         "org_client" | "contributor" | "reviewer" | "operator" => "business",
+        "finance" => "core",
         _ => "core",
     }
 }
