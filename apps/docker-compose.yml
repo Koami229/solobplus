@@ -105,7 +105,6 @@ services:
       APP_ENV: ${APP_ENV:-production}
       DATABASE_URL: *db_url
       SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
-      GRADER_BIN: /usr/local/bin/solob-grade
       FLOW_WORKER: "0"
       MAIL_TRANSPORT: ${MAIL_TRANSPORT:-}
       MAIL_FROM: ${MAIL_FROM:-}
@@ -123,7 +122,6 @@ services:
       APP_ENV: ${APP_ENV:-production}
       DATABASE_URL: *db_url
       SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
-      GRADER_BIN: /usr/local/bin/solob-grade
       FLOW_WORKER: "1"
       MAIL_TRANSPORT: ${MAIL_TRANSPORT:-}
     tmpfs: [/tmp]

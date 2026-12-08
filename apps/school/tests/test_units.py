@@ -63,7 +63,6 @@ def test_grader_protocol_is_byte_safe():
     data = grader.encode([{"maxPoints": 10, "expectedKeywords": ["Énergie"]}], ["x|y\n 3 2\nÉNERGIE"], 20)
     assert data.startswith(b"SOLOBGRADE1 20.0 1\n10.0 1\n8\n\xc3\xa9nergie\n")
 
-@pytest.mark.skipif(not grader.DEFAULT_BIN.exists(), reason="C++ grader not built")
 def test_cpp_grader_parity_with_ts_formula():
     qs = [{"id": "q1", "maxPoints": 10, "expectedKeywords": ["lumière", "énergie"]}, {"id": "q2", "maxPoints": 10, "expectedKeywords": []}]
     g = grader.grade(qs, ["La LUMIÈRE produit de l'énergie chimique pour la plante verte.", ""], 20)
@@ -71,9 +70,10 @@ def test_cpp_grader_parity_with_ts_formula():
     assert [q["points"] for q in g["questions"]] == [10, 2.5] and g["score"] == 12.5 and g["percent"] == 62.5
     assert g["questions"][0]["matchedIndices"] == [0, 1]
 
-def test_grader_missing_binary_fails_closed(monkeypatch):
+def test_grader_does_not_need_the_cpp_binary(monkeypatch):
     monkeypatch.setenv("GRADER_BIN", "/nonexistent/solob-grade")
-    assert err(grader.grade, [], [], 20) == ("GRADER_UNAVAILABLE", 503)
+    g = grader.grade([{"maxPoints": 10, "expectedKeywords": ["a"]}], ["a" * 40], 10)
+    assert g["score"] == 10 and g["percent"] == 100
 
 def test_pool_is_reused_and_reports_missing_db():
     import os, pytest

@@ -6,8 +6,7 @@ from solob_school.app import create_app
 from solob_school import grader
 from tests.test_school import DB, SECRET, mkuser, h
 
-pytestmark = [pytest.mark.skipif(not DB, reason="TEST_DATABASE_URL unset"),
-              pytest.mark.skipif(not grader.DEFAULT_BIN.exists() and not os.environ.get("GRADER_BIN"), reason="C++ grader not built")]
+pytestmark = [pytest.mark.skipif(not DB, reason="TEST_DATABASE_URL unset")]
 
 TEXT = ("La photosynthèse convertit l'énergie lumineuse en énergie chimique dans les chloroplastes. "
         "La chlorophylle absorbe principalement la lumière rouge et bleue. "

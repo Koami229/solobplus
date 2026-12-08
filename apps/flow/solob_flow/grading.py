@@ -1,13 +1,19 @@
-"""SOLOBGRADE1 client. Protocol matches solob_school.grader and the C++ binary."""
+"""In-process School grader. The C++ binary remains only for the parity check."""
 from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 from .errors import FlowError
 
-DEFAULT_BIN = Path(__file__).resolve().parents[2] / "grading" / "build" / "solob-grade"
+_GRADING = Path(__file__).resolve().parents[2] / "grading"
+if str(_GRADING) not in sys.path:
+    sys.path.insert(0, str(_GRADING))
+from solobgrade import grade as grade_in_process
+
+DEFAULT_BIN = _GRADING / "build" / "solob-grade"
 
 # talent_assessments.passing_score column default, and the C++ grader's "strong" band.
 PASSING_PERCENT = 75
@@ -30,14 +36,12 @@ def encode(questions: list[dict], answers: list[str], max_score: float) -> bytes
 
 
 def grade(questions: list[dict], answers: list[str], max_score: float) -> dict:
+    return grade_in_process(questions, answers, max_score)
+
+
+def grade_with_cpp(questions: list[dict], answers: list[str], max_score: float) -> dict:
     binary = os.environ.get("GRADER_BIN") or str(DEFAULT_BIN)
-    try:
-        r = subprocess.run([binary], input=encode(questions, answers, max_score), capture_output=True, timeout=5, check=False)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise FlowError(503, "GRADER_UNAVAILABLE", "Le moteur de correction School est indisponible.") from e
+    r = subprocess.run([binary], input=encode(questions, answers, max_score), capture_output=True, timeout=5, check=False)
     if r.returncode != 0:
-        raise FlowError(500, "GRADER_FAILED", "Le moteur de correction School a refusé la copie.")
-    try:
-        return json.loads(r.stdout)
-    except json.JSONDecodeError as e:
-        raise FlowError(500, "GRADER_FAILED", "Le moteur de correction School a renvoyé une réponse illisible.") from e
+        raise FlowError(500, "GRADER_FAILED", "Le moteur C++ a refusé la copie.")
+    return json.loads(r.stdout)
