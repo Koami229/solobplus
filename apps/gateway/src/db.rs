@@ -12,6 +12,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("014_sales_flow.sql", include_str!("../../../db/migrations/014_sales_flow.sql")),
     ("015_architecture_names.sql", include_str!("../../../db/migrations/015_architecture_names.sql")),
     ("016_org_rls_roles.sql", include_str!("../../../db/migrations/016_org_rls_roles.sql")),
+    ("017_ai_calls.sql", include_str!("../../../db/migrations/017_ai_calls.sql")),
 ];
 
 pub async fn migrate(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {

@@ -1,6 +1,7 @@
 """SOLOB Business sales. Rules score the form. The draft uses only the dossier. No price is invented."""
 from __future__ import annotations
 import json
+import os
 import re
 
 from psycopg.types.json import Json
@@ -77,19 +78,13 @@ def sales_qualify(conn, inst: Instance) -> dict:
 
 
 def sales_draft(conn, inst: Instance) -> dict:
+    from .redaction import draft
     ctx = inst.context
-    org = str(ctx.get("organization") or "").strip() or "non indiquée sur le formulaire"
-    text = (
-        "Brouillon. Mode démo déterministe : aucun modèle externe n'a rédigé ce texte. Aucun prix.\n"
-        f"Nom indiqué : {ctx.get('full_name') or 'non indiqué'}.\n"
-        f"Adresse indiquée : {ctx.get('email') or 'non indiquée'}.\n"
-        f"Organisation indiquée : {org}.\n"
-        f"Service indiqué : {ctx.get('service') or 'non indiqué'}.\n"
-        f"Langues indiquées : {ctx.get('languages') or 'non indiquées'}.\n"
-        f"Message : {ctx.get('message') or 'non indiqué'}.\n"
-        f"{ctx.get('research_note') or ''}"
+    text, provider = draft(ctx, _source(ctx))
+    conn.execute(
+        "INSERT INTO ai_calls (provider, model) VALUES (%s,%s)",
+        (provider, os.environ.get("VULTR_INFERENCE_MODEL") or ""),
     )
-    assert_no_invention(text, _source(ctx))
     new_id = _ids()
     conn.execute(
         """INSERT INTO flow_proposals (instance_id, category, draft_text, questions_json, completeness)
@@ -99,7 +94,7 @@ def sales_draft(conn, inst: Instance) -> dict:
                  questions_json=EXCLUDED.questions_json, completeness=EXCLUDED.completeness, updated_at=now()""",
         (inst.id, ctx.get("category"), text, json.dumps(ctx.get("questions") or []), int(ctx.get("completeness") or 0)),
     )
-    return {"draft_text": text, "proposal_id": new_id("prp")}
+    return {"draft_text": text, "draft_provider": provider, "proposal_id": new_id("prp")}
 
 
 def sales_record_send(conn, inst: Instance) -> dict:
