@@ -106,7 +106,6 @@ def test_refusal_keeps_the_person_off_a_mission_and_states_the_reason(db_url):
 
 
 def test_passing_check_then_approval_creates_one_internal_mission_without_an_amount(db_url):
-    assert GRADER.is_file(), "solob-grade manquant : cmake -S apps/grading -B apps/grading/build -G Ninja && cmake --build apps/grading/build --target solob-grade"
     with connect(db_url) as conn:
         iid = add_inquiry(conn, "ama.flow@example.org", "Français, fon", "Ama K")
         token = "u" * 40
@@ -199,18 +198,21 @@ def test_http_requires_the_service_secret_and_start_is_idempotent(db_url):
 
 
 def test_a_failed_grader_does_not_verify_the_language_and_a_retry_can(db_url, monkeypatch):
-    assert GRADER.is_file(), "solob-grade manquant"
     with connect(db_url) as conn:
         iid = add_inquiry(conn, "retry.flow@example.org", "wol")
         token = "z" * 40
         started = start_inquiry(conn, iid, token)
-        monkeypatch.setenv("GRADER_BIN", "/bin/false")
+
+        def down(*_a, **_k):
+            raise FlowError(503, "GRADER_UNAVAILABLE", "down")
+
+        monkeypatch.setattr("solob_flow.grading.grade_in_process", down)
         with pytest.raises(FlowError):
             submit_test(conn, started["instanceId"], token, passing("wol"))
         assert conn.execute(
             "SELECT current_step FROM workflow_runs WHERE id=%s",
             (started["instanceId"],),
         ).fetchone()["current_step"] == "record_result"
-        monkeypatch.setenv("GRADER_BIN", str(GRADER))
+        monkeypatch.undo()
         scored = submit_test(conn, started["instanceId"], token, passing("wol"))
         assert scored["languageVerified"] is True

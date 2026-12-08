@@ -16,13 +16,48 @@ MIGRATIONS = [
     ROOT / "db/migrations/013_staffing_finance_access.sql",
     ROOT / "db/migrations/014_sales_flow.sql",
     ROOT / "db/migrations/015_architecture_names.sql",
+    ROOT / "db/migrations/016_org_rls_roles.sql",
 ]
 GRADER = ROOT / "apps/grading/build/solob-grade"
 
 
 def _statements(sql: str) -> list[str]:
-    lines = [ln for ln in sql.splitlines() if not ln.strip().startswith("--")]
-    return [part.strip() for part in "\n".join(lines).split(";") if part.strip()]
+    text = "\n".join(ln for ln in sql.splitlines() if not ln.strip().startswith("--"))
+    parts: list[str] = []
+    buf: list[str] = []
+    i = 0
+    dollar = None
+    while i < len(text):
+        if dollar:
+            if text.startswith(dollar, i):
+                buf.append(dollar)
+                i += len(dollar)
+                dollar = None
+            else:
+                buf.append(text[i])
+                i += 1
+            continue
+        if text[i] == "$":
+            end = text.find("$", i + 1)
+            tag = text[i + 1:end] if end != -1 else ""
+            if end != -1 and (tag == "" or tag.replace("_", "").isalnum()):
+                dollar = text[i:end + 1]
+                buf.append(dollar)
+                i = end + 1
+                continue
+        if text[i] == ";":
+            stmt = "".join(buf).strip()
+            if stmt:
+                parts.append(stmt)
+            buf = []
+            i += 1
+            continue
+        buf.append(text[i])
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
 
 
 @pytest.fixture(scope="session")

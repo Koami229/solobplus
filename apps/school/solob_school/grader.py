@@ -1,12 +1,15 @@
-"""Calls the C++ grader (apps/grading, `solob-grade`) as a subprocess.
-Choice: CLI over a ctypes/pybind binding — process isolation (a C++ fault cannot crash the Python worker),
-no ABI/FFI memory-ownership risk, trivial deployment (one static binary), hard timeout. Cost: ~1–3 ms per spawn."""
+"""In-process School grader. Same scores as solob-grade, without spawning a process."""
 from __future__ import annotations
-import json, os, subprocess
+import sys
 from pathlib import Path
 from .errors import AppError
 
-DEFAULT_BIN = Path(__file__).resolve().parents[2] / "grading" / "build" / "solob-grade"
+_GRADING = Path(__file__).resolve().parents[2] / "grading"
+if str(_GRADING) not in sys.path:
+    sys.path.insert(0, str(_GRADING))
+from solobgrade import grade as grade_in_process
+
+DEFAULT_BIN = _GRADING / "build" / "solob-grade"
 
 def _blob(s: str) -> bytes:
     b = s.encode("utf-8")
@@ -23,11 +26,4 @@ def encode(questions: list[dict], answers: list[str], max_score: float) -> bytes
     return out
 
 def grade(questions: list[dict], answers: list[str], max_score: float) -> dict:
-    binary = os.environ.get("GRADER_BIN") or str(DEFAULT_BIN)
-    try:
-        r = subprocess.run([binary], input=encode(questions, answers, max_score), capture_output=True, timeout=5, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        raise AppError(503, "GRADER_UNAVAILABLE", "Grading engine is unavailable.")
-    if r.returncode != 0:
-        raise AppError(500, "GRADER_FAILED", "Grading engine rejected the input.")
-    return json.loads(r.stdout)
+    return grade_in_process(questions, answers, max_score)
