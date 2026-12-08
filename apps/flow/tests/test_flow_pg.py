@@ -182,6 +182,16 @@ def test_account_conflict_cannot_be_assigned(db_url):
         assert tasks_for(conn, started["instanceId"]) == 0
 
 
+def test_metrics_expose_counts_without_dossier_text(db_url):
+    client = TestClient(create_app(db_url, SECRET, start_worker=False))
+    res = client.get("/metrics")
+    assert res.status_code == 200
+    assert "solob_flow_up 1" in res.text
+    assert "solob_step_jobs_dead" in res.text
+    assert "solob_ai_calls" in res.text
+    assert "@" not in res.text
+
+
 def test_http_requires_the_service_secret_and_start_is_idempotent(db_url):
     client = TestClient(create_app(db_url, SECRET, start_worker=False))
     assert client.get("/health").json()["service"] == "solob-flow"

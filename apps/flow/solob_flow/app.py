@@ -5,7 +5,7 @@ import os
 from typing import Optional
 
 from fastapi import FastAPI, Header, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from .config import resolve_service_secret, service_secret_from_env
@@ -59,6 +59,20 @@ def create_app(database_url: Optional[str] = None, service_secret: Optional[str]
         except Exception:
             return JSONResponse({"ok": False, "service": "solob-flow"}, status_code=503)
         return {"ok": True, "service": "solob-flow"}
+
+    @app.get("/metrics")
+    def metrics():
+        try:
+            with connect(db_url) as conn:
+                runs = conn.execute("SELECT status, COUNT(*) AS n FROM workflow_runs GROUP BY status").fetchall()
+                dead = conn.execute("SELECT COUNT(*) AS n FROM step_jobs WHERE status='dead'").fetchone()["n"]
+                calls = conn.execute("SELECT COUNT(*) AS n FROM ai_calls").fetchone()["n"]
+        except Exception:
+            return PlainTextResponse("solob_flow_up 0\n", status_code=503)
+        lines = ["solob_flow_up 1", f"solob_step_jobs_dead {dead}", f"solob_ai_calls {calls}"]
+        for row in runs:
+            lines.append(f'solob_workflow_runs{{status="{row["status"]}"}} {row["n"]}')
+        return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
     @app.post("/v1/quotes/{inquiry_id}/start")
     def start_sales(inquiry_id: str, x_solob_service_secret: str = Header(default="")):
