@@ -21,3 +21,4 @@ pub mod review_ui;
 pub mod contribute_ui;
 pub mod site;
 pub mod flow_ui;
+pub mod sales_ui;

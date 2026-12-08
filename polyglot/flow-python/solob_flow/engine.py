@@ -4,6 +4,15 @@ from dataclasses import dataclass
 
 from .errors import FlowError
 
+BUSINESS_CATEGORIES = (
+    "AFRICAN_LANG_TRANSCRIPTION_ANNOTATION",
+    "TRANSLATION_LINGUISTIC_VALIDATION",
+    "MULTILINGUAL_DATA_PREP",
+    "AI_EVALUATION_MODEL_TESTING",
+    "EXPERT_DATA_ANNOTATION_QA",
+    "SPECIALIZED_AI_PROJECT_TEAM",
+)
+
 UNVERIFIED_MSG = (
     "Aucune affectation : la langue n'est pas vérifiée. "
     "Le contrôle School doit être réussi avant d'assigner une mission."
@@ -85,6 +94,14 @@ def guard(name: str, ctx: dict, decision: str | None = None, reason: str | None 
             and ctx.get("currency") == "USD"
             and bool(ctx.get("finance_approved_by"))
         )
+    if name == "proposal_ready":
+        return decision == "approve" and bool(str(ctx.get("draft_text") or "").strip())
+    if name == "send_requested":
+        return decision == "send" and bool(ctx.get("finance_approved_by")) and ctx.get("currency") == "USD"
+    if name == "deal_won":
+        return decision == "won" and bool(reason and str(reason).strip()) and ctx.get("category") in BUSINESS_CATEGORIES
+    if name == "deal_lost":
+        return decision == "lost" and bool(reason and str(reason).strip())
     if name == "rejected":
         return decision == "reject" and bool(reason and str(reason).strip())
     raise FlowError(500, "UNKNOWN_GUARD", f"Garde inconnue : {name}")
@@ -143,7 +160,7 @@ def decide(defn: Definition, inst: Instance, decision: str, reason: str, extra: 
     step = defn.step(inst.current_step)
     if step.kind != "human":
         raise FlowError(409, "NOT_WAITING_HUMAN", "Ce dossier n'est pas en attente d'une décision humaine.")
-    if decision not in ("approve", "reject"):
+    if decision not in ("approve", "reject", "send", "won", "lost"):
         raise FlowError(400, "UNKNOWN_DECISION", "Décision inconnue.")
     ctx = {**inst.context, **(extra or {})}
     ctx["decision"] = decision
@@ -152,6 +169,12 @@ def decide(defn: Definition, inst: Instance, decision: str, reason: str, extra: 
     if not matches:
         if decision == "approve" and step.key == "finance_amount":
             raise FlowError(409, "AMOUNT_REQUIRED", "Le montant en dollars doit être saisi avant l'approbation de la comptabilité.")
+        if decision == "approve" and step.key == "proposal_review":
+            raise FlowError(409, "DRAFT_REQUIRED", "Le brouillon doit être relu avant l'approbation.")
+        if decision == "won":
+            raise FlowError(409, "CATEGORY_REQUIRED", "Choisissez une catégorie Business déjà prévue, puis indiquez le motif.")
+        if decision == "approve" and step.key == "human_review":
+            raise FlowError(409, "UNVERIFIED_LANGUAGE_PROFICIENCY", UNVERIFIED_MSG)
         if decision == "approve":
             raise FlowError(409, "UNVERIFIED_LANGUAGE_PROFICIENCY", UNVERIFIED_MSG)
         raise FlowError(400, "REASON_REQUIRED", REASON_MSG)

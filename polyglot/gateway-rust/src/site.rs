@@ -819,7 +819,10 @@ async fn submit_quote(
     if let Some(res) = limited(s, hm, &inquiry.email, &issued).await? {
         return Ok(res);
     }
-    store(s, hm, &inquiry).await?;
+    let id = store(s, hm, &inquiry).await?;
+    if inquiry.kind == "quote" {
+        crate::flow_ui::after_quote(s, &id).await;
+    }
     Ok(Redirect::to("/contact/envoye").into_response())
 }
 

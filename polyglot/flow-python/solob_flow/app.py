@@ -12,7 +12,7 @@ from .config import resolve_service_secret, service_secret_from_env
 from .errors import FlowError
 from .access import GENERIC_REQUEST, redeem_code, request_code
 from .mailer import mailer_from_env
-from .service import apply_command, connect, start_inquiry
+from .service import apply_command, connect, start_inquiry, start_quote
 from . import worker
 
 REVIEW_ROLES = {"reviewer", "operator", "admin"}
@@ -59,6 +59,12 @@ def create_app(database_url: Optional[str] = None, service_secret: Optional[str]
         except Exception:
             return JSONResponse({"ok": False, "service": "solob-flow"}, status_code=503)
         return {"ok": True, "service": "solob-flow"}
+
+    @app.post("/v1/quotes/{inquiry_id}/start")
+    def start_sales(inquiry_id: str, x_solob_service_secret: str = Header(default="")):
+        authorized(x_solob_service_secret)
+        with connect(db_url) as conn:
+            return start_quote(conn, inquiry_id)
 
     @app.post("/v1/inquiries/{inquiry_id}/start")
     def start(inquiry_id: str, body: StartIn, x_solob_service_secret: str = Header(default="")):

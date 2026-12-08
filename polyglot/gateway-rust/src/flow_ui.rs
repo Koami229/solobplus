@@ -16,9 +16,9 @@ const FLOW_COOKIE: &str = "solob_flow_session";
 const REVIEW_ROLES: &[&str] = &["reviewer", "operator", "admin"];
 const INBOX_ROLES: &[&str] = &["reviewer", "operator", "admin", "finance"];
 
-struct CallError {
-    status: u16,
-    message: String,
+pub(crate) struct CallError {
+    pub status: u16,
+    pub message: String,
 }
 
 pub async fn after_talent_application(s: &AppState, inquiry_id: &str) -> Option<Response> {
@@ -43,6 +43,23 @@ pub async fn after_talent_application(s: &AppState, inquiry_id: &str) -> Option<
             tracing::warn!(error = %e, "flow start unreachable");
             None
         }
+    }
+}
+
+pub async fn after_quote(s: &AppState, inquiry_id: &str) {
+    let Some(base) = s.cfg.flow_url.as_ref() else { return };
+    if inquiry_id.is_empty() || !inquiry_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return;
+    }
+    let url = format!("{}/v1/quotes/{inquiry_id}/start", base.trim_end_matches('/'));
+    let sent = s.http.post(url)
+        .header("x-solob-service-secret", &s.cfg.service_secret)
+        .timeout(Duration::from_secs(20))
+        .json(&json!({}))
+        .send()
+        .await;
+    if let Err(e) = sent {
+        tracing::warn!(error = %e, "sales flow start unreachable");
     }
 }
 
@@ -325,7 +342,7 @@ fn serde_urlencoded_from(f: &HashMap<String, String>) -> SuiviForm {
     }
 }
 
-async fn call_flow(s: &AppState, path: &str, user: Option<&crate::rbac::AuthUser>, body: Value) -> Result<Value, CallError> {
+pub(crate) async fn call_flow(s: &AppState, path: &str, user: Option<&crate::rbac::AuthUser>, body: Value) -> Result<Value, CallError> {
     let Some(base) = s.cfg.flow_url.as_ref() else {
         return Err(CallError { status: 503, message: "Le moteur SOLOB Flow n'est pas démarré.".into() });
     };

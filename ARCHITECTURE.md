@@ -47,6 +47,18 @@ The engine lives in `polyglot/flow-python` (`solob_flow`).
 
 Currency of record for new amounts is `amounts.currency = USD` in `flow_config`. Further USD threshold keys exist and are NULL. They are not consulted.
 
+### The sales flow
+
+`business_sales_quote` (version 1) starts from a public quote (`kind = quote` on `public_inquiries`) or from a manual entry on `/ventes`.
+
+1. Intake copies the form. It does not write a company profile: no public source was provided.
+2. Rules score how complete the form is, keep an ISO date from the message when one is present, and set a Business category only when the service field is already one of the six categories stored on projects. Otherwise the category stays empty and the page asks a person to choose. Nothing is emailed.
+3. The draft is deterministic and labelled as such. It repeats the form. A currency token that is not already in the dossier is refused.
+4. A reviewer, operator or admin approves or rejects that text. Finance does not approve the text.
+5. A person types the amount in USD cents. Only the `finance` role approves it. An administrator may type it and cannot approve it.
+6. A later click marks the message sent. The log transport records it. Two follow-up rows are stored as held and are not sent.
+7. Won or lost requires a reason. Won opens a project from the submitted fields and the approved amount. The category must be one of the six existing codes.
+
 ## Gateway pages
 
 | Path | Who |
