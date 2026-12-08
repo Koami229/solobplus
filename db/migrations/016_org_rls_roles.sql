@@ -2,15 +2,29 @@
 -- The table owner (migrations) bypasses RLS. solob_app and solob_worker do not.
 -- app.staff = 1 is the platform operator. app.org_id is one organisation.
 
+-- Roles are cluster-wide. The lock is its own statement so the next statement
+-- sees a fresh snapshot. The handler covers the snapshot that was taken before the wait.
+SELECT pg_advisory_lock(872361);
 DO $$
 BEGIN
-  -- Roles are cluster-wide. Parallel tests migrate separate databases at once.
-  PERFORM pg_advisory_xact_lock(872361);
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_migrator') THEN CREATE ROLE solob_migrator NOLOGIN; END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_worker') THEN CREATE ROLE solob_worker NOLOGIN; END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_readonly') THEN CREATE ROLE solob_readonly NOLOGIN; END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_app') THEN CREATE ROLE solob_app NOLOGIN; END IF;
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_migrator') THEN CREATE ROLE solob_migrator NOLOGIN; END IF;
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_worker') THEN CREATE ROLE solob_worker NOLOGIN; END IF;
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_readonly') THEN CREATE ROLE solob_readonly NOLOGIN; END IF;
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_app') THEN CREATE ROLE solob_app NOLOGIN; END IF;
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
 END $$;
+SELECT pg_advisory_unlock(872361);
 
 GRANT solob_migrator TO CURRENT_USER;
 GRANT solob_app TO CURRENT_USER;
