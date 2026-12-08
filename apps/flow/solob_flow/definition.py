@@ -1,5 +1,6 @@
 """Workflow graphs are loaded from workflows/*.yaml. This module does not define a second graph."""
 from __future__ import annotations
+import os
 from pathlib import Path
 
 import yaml
@@ -7,7 +8,20 @@ import yaml
 from .engine import Definition, Step, Transition, validate
 from .language import display_name
 
-WORKFLOWS = Path(__file__).resolve().parents[3] / "workflows"
+
+def workflows_dir() -> Path:
+    env = os.environ.get("SOLOB_WORKFLOWS")
+    if env:
+        return Path(env)
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        candidate = parent / "workflows"
+        if (candidate / "staffing_language_mission.yaml").is_file():
+            return candidate
+    raise RuntimeError("workflows directory not found")
+
+
+WORKFLOWS = workflows_dir()
 
 
 def _transitions(raw: dict) -> tuple[Transition, ...]:

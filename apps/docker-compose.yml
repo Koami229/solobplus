@@ -100,7 +100,7 @@ services:
   flow:      # Python workflow engine — internal only
     <<: *common
     image: solob-plus/flow:local
-    build: {context: ., dockerfile: flow/Dockerfile}
+    build: {context: .., dockerfile: apps/flow/Dockerfile}
     environment:
       APP_ENV: ${APP_ENV:-production}
       DATABASE_URL: *db_url
