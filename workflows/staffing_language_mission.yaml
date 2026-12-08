@@ -1,43 +1,46 @@
-id: staffing.language_mission
+key: staffing_language_mission
 version: 2
-declencheur: { type: formulaire, categorie: candidature_staffing }
-etapes:
-  - id: intake
-    type: action
-    appel: staffing.intake
-  - id: assign_test
-    type: action
-    appel: staffing.assign_language_test
-  - id: await_test
-    type: humain
-    role: contributor
-  - id: record_result
-    type: action
-    appel: staffing.score_language_test
-    si_un_de:
-      - langue_verifiee: true
-        alors: human_review
-      - tentatives_utilisees: { inf: 2 }
-        alors: assign_test
-    alors: notify_rejection
-  - id: human_review
-    type: humain
-    role: reviewer
-  - id: finance_amount
-    type: humain
-    role: finance
-    interdit: seuil_de_montant
-  - id: assign_mission
-    type: action
-    appel: staffing.assign_mission
-  - id: notify_rejection
-    type: action
-    appel: staffing.notify_rejection
-  - id: done
-    type: terminal
-  - id: rejected
-    type: terminal
-notes:
-  - Deux tentatives de contrôle de langue au plus. Le refus automatique suit le second échec.
-  - Aucun seuil de montant. Le rôle finance approuve chaque montant en USD avant l'affectation.
-  - Le fichier décrit le même graphe que solob_flow.definition.STAFFING. Le moteur exécute encore la définition Python.
+start: intake
+steps:
+  - key: intake
+    kind: system
+    handler: intake
+    to: assign_test
+  - key: assign_test
+    kind: system
+    handler: assign_language_test
+    transitions:
+      - {to: await_test, when: has_language}
+      - {to: human_review}
+  - key: await_test
+    kind: wait
+    to: record_result
+  - key: record_result
+    kind: system
+    handler: score_language_test
+    transitions:
+      - {to: human_review, when: language_passed}
+      - {to: assign_test, when: retake_available}
+      - {to: notify_rejection}
+  - key: human_review
+    kind: human
+    transitions:
+      - {to: finance_amount, when: approved_and_language_verified}
+      - {to: notify_rejection, when: rejected}
+  - key: finance_amount
+    kind: human
+    transitions:
+      - {to: assign_mission, when: finance_amount_ready}
+      - {to: notify_rejection, when: rejected}
+  - key: assign_mission
+    kind: system
+    handler: assign_mission
+    to: done
+  - key: notify_rejection
+    kind: system
+    handler: notify_rejection
+    to: rejected
+  - key: done
+    kind: terminal
+  - key: rejected
+    kind: terminal
