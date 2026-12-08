@@ -75,7 +75,7 @@ public final class BusinessService {
             if (p == null) throw new AppError(404, "PROJECT_NOT_FOUND", "Business project not found.");
             exec(c, """
                 UPDATE business_projects SET status=?, operator_notes=COALESCE(?,operator_notes), acceptance_criteria=COALESCE(?,acceptance_criteria),
-                  estimated_cost_cents=COALESCE(?,estimated_cost_cents), reviewed_by_user_id=?, updated_at=NOW() WHERE id=?""",
+                  estimated_amount_minor=COALESCE(?,estimated_amount_minor), reviewed_by_user_id=?, updated_at=NOW() WHERE id=?""",
                 ns, opt(b, "operatorNotes"), opt(b, "acceptanceCriteriaOverride"), est == null ? null : est.longValue(), a.id(), pid);
             Db.notify(c, p.get("client_user_id").asText(), "PROJECT_STATUS", "Statut du projet mis à jour : " + ns,
                     "Votre projet \"" + p.get("title").asText() + "\" est passé de " + p.get("status").asText() + " à " + ns + ".");
@@ -244,12 +244,12 @@ public final class BusinessService {
             String taskId = BusinessServer.newId("tsk");
             exec(c, """
                 INSERT INTO business_tasks (id,project_id,assigned_contributor_id,assigned_reviewer_id,title,instructions,language_code,dialect,source_file_id,
-                  status,compensation_cents,currency,due_date,created_by_user_id) VALUES (?,?,?,?,?,?,?,?,?,'ASSIGNED',?,?,?,?)""",
+                  status,amount_minor,currency,due_date,created_by_user_id) VALUES (?,?,?,?,?,?,?,?,?,'ASSIGNED',?,?,?,?)""",
                 taskId, pid, contributor, reviewer, title, instr, lang, opt(b, "dialect"), src, comp.longValue(), currency, opt(b, "dueDate"), a.id());
             if (src != null) exec(c, "UPDATE stored_files SET visibility='assigned_task', project_id=?, task_id=? WHERE id=?", pid, taskId, src);
             String compId = BusinessServer.newId("cmp");
             exec(c, """
-                INSERT INTO compensation_records (id,project_id,task_id,contributor_user_id,amount_cents,currency,payment_status,provider_mode,audit_note)
+                INSERT INTO compensation_records (id,project_id,task_id,contributor_user_id,amount_minor,currency,payment_status,provider_mode,audit_note)
                 VALUES (?,?,?,?,?,?,'PENDING','DISABLED_NO_LIVE_TRANSFER',?)""", compId, pid, taskId, contributor, comp.longValue(), currency,
                 "Task assigned; compensation escrowed in PENDING status (no live money transfer configured).");
             exec(c, "UPDATE business_projects SET status='IN_EXECUTION', updated_at=NOW() WHERE id=? AND status IN ('SUBMITTED','UNDER_REVIEW','APPROVED_ACTIVE')", pid);
@@ -441,7 +441,7 @@ public final class BusinessService {
             exec(c, "UPDATE compensation_records SET payment_status=?, provider_mode=?, approved_by_user_id=?, audit_note=COALESCE(?,audit_note), updated_at=NOW() WHERE id=?",
                     ns, mode, a.id(), opt(b, "auditNote") != null ? opt(b, "auditNote") : "Status updated from " + prev + " to " + ns + " (Simulated/Audited).", id);
             audit(c, a, "COMPENSATION_STATUS_UPDATED", "COMPENSATION", id, "SUCCESS", meta().put("previousStatus", prev).put("newStatus", ns)
-                    .put("providerMode", mode).put("amountCents", cur.get("amount_cents").asLong()));
+                    .put("providerMode", mode).put("amountCents", cur.get("amount_minor").asLong()));
             return one(c, "SELECT * FROM compensation_records WHERE id=?", id);
         });
     }

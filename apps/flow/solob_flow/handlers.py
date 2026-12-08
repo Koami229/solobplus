@@ -229,7 +229,7 @@ def assign_mission(conn, inst: Instance) -> dict:
             "task_id": inst.context["task_id"],
             "project_id": inst.context.get("project_id"),
             "currency": inst.context.get("currency") or "USD",
-            "compensation_cents": inst.context.get("amount_cents"),
+            "amount_minor": inst.context.get("amount_minor"),
         }
     verified = conn.execute(
         """SELECT 1 FROM talent_assessments
@@ -250,7 +250,7 @@ def assign_mission(conn, inst: Instance) -> dict:
         )
         raise FlowError(409, "UNVERIFIED_LANGUAGE_PROFICIENCY", "La règle interdit d'affecter une mission sans langue vérifiée.")
     finance_id = inst.context.get("finance_approved_by")
-    amount = inst.context.get("amount_cents")
+    amount = inst.context.get("amount_minor")
     currency = inst.context.get("currency") or "USD"
     if finance_id is None or amount is None or currency != "USD":
         raise FlowError(409, "FINANCE_APPROVAL_REQUIRED", "La comptabilité doit approuver le montant en dollars avant l'affectation.")
@@ -271,7 +271,7 @@ def assign_mission(conn, inst: Instance) -> dict:
     conn.execute(
         """INSERT INTO business_projects
            (id, organization_id, client_user_id, title, service_mode, service_category, status, description,
-            deliverables_spec, acceptance_criteria, target_languages_json, budget_amount_cents, estimated_cost_cents, currency)
+            deliverables_spec, acceptance_criteria, target_languages_json, amount_minor, estimated_amount_minor, currency)
            VALUES (%s,%s,%s,%s,'QUALIFIED_TALENT_PROVISION','TRANSLATION_LINGUISTIC_VALIDATION','IN_EXECUTION',%s,%s,%s,%s::jsonb,%s,%s,'USD')""",
         (
             pid,
@@ -308,7 +308,7 @@ def assign_mission(conn, inst: Instance) -> dict:
     conn.execute(
         """INSERT INTO business_tasks
            (id, project_id, assigned_contributor_id, assigned_reviewer_id, title, instructions, language_code,
-            status, compensation_cents, currency, created_by_user_id)
+            status, amount_minor, currency, created_by_user_id)
            VALUES (%s,%s,%s,%s,%s,%s,%s,'ASSIGNED',%s,'USD',%s)""",
         (
             task_id,
@@ -325,7 +325,7 @@ def assign_mission(conn, inst: Instance) -> dict:
     comp_id = new_id("cmp")
     conn.execute(
         """INSERT INTO compensation_records
-           (id, project_id, task_id, contributor_user_id, amount_cents, currency, payment_status, provider_mode, approved_by_user_id, audit_note)
+           (id, project_id, task_id, contributor_user_id, amount_minor, currency, payment_status, provider_mode, approved_by_user_id, audit_note)
            VALUES (%s,%s,%s,%s,%s,'USD','PENDING','DISABLED_NO_LIVE_TRANSFER',%s,%s)""",
         (comp_id, pid, task_id, uid, amount, finance_id, "Montant saisi par une personne et approuvé par Comptabilité et Finance. Aucun virement."),
     )
@@ -350,7 +350,7 @@ def assign_mission(conn, inst: Instance) -> dict:
         "task_id": task_id,
         "project_id": pid,
         "compensation_id": comp_id,
-        "compensation_cents": amount,
+        "amount_minor": amount,
         "currency": "USD",
     }
 

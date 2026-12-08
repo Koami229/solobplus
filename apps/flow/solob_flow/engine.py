@@ -90,7 +90,7 @@ def guard(name: str, ctx: dict, decision: str | None = None, reason: str | None 
     if name == "finance_amount_ready":
         return (
             decision == "approve"
-            and ctx.get("amount_cents") is not None
+            and ctx.get("amount_minor") is not None
             and ctx.get("currency") == "USD"
             and bool(ctx.get("finance_approved_by"))
         )

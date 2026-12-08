@@ -64,7 +64,7 @@ def admin(conn, email):
 
 
 def tasks_for(conn, instance_id: str) -> int:
-    uid = conn.execute("SELECT context->>'talent_user_id' AS u FROM flow_instances WHERE id=%s", (instance_id,)).fetchone()["u"]
+    uid = conn.execute("SELECT context->>'talent_user_id' AS u FROM workflow_runs WHERE id=%s", (instance_id,)).fetchone()["u"]
     if not uid:
         return 0
     return conn.execute("SELECT COUNT(*) AS n FROM business_tasks WHERE assigned_contributor_id=%s", (uid,)).fetchone()["n"]
@@ -78,7 +78,7 @@ def test_refusal_keeps_the_person_off_a_mission_and_states_the_reason(db_url):
         again = start_inquiry(conn, iid, token)
         assert first["instanceId"] == again["instanceId"]
         assert first["step"] == "await_test"
-        assert conn.execute("SELECT COUNT(*) AS n FROM flow_instances WHERE subject_id=%s", (iid,)).fetchone()["n"] == 1
+        assert conn.execute("SELECT COUNT(*) AS n FROM workflow_runs WHERE subject_id=%s", (iid,)).fetchone()["n"] == 1
         assert conn.execute("SELECT value_text FROM flow_config WHERE key='approval.amount.staffing_mission_xof'").fetchone()["value_text"] is None
         for key in ("approval.amount.procurement_xof", "approval.amount.finance_payout_xof"):
             assert conn.execute("SELECT value_text FROM flow_config WHERE key=%s", (key,)).fetchone()["value_text"] is None
@@ -113,11 +113,11 @@ def test_passing_check_then_approval_creates_one_internal_mission_without_an_amo
         started = start_inquiry(conn, iid, token)
         assert started["step"] == "await_test"
         inst = started["instanceId"]
-        code = conn.execute("SELECT context->>'language_code' AS c FROM flow_instances WHERE id=%s", (inst,)).fetchone()["c"]
+        code = conn.execute("SELECT context->>'language_code' AS c FROM workflow_runs WHERE id=%s", (inst,)).fetchone()["c"]
         assert code == "fra"
         scored = submit_test(conn, inst, token, passing(code))
         assert scored["step"] == "human_review" and scored["languageVerified"] is True
-        ctx = conn.execute("SELECT context FROM flow_instances WHERE id=%s", (inst,)).fetchone()["context"]
+        ctx = conn.execute("SELECT context FROM workflow_runs WHERE id=%s", (inst,)).fetchone()["context"]
         assert "answers" not in ctx
         actor = reviewer(conn, "revue2.flow@example.org")
         held = decide_human(conn, inst, "approve", "", actor)
@@ -137,14 +137,14 @@ def test_passing_check_then_approval_creates_one_internal_mission_without_an_amo
         assert tasks_for(conn, inst) == 1
         task = conn.execute("SELECT * FROM business_tasks WHERE id=%s", (decided["taskId"],)).fetchone()
         assert task["status"] == "ASSIGNED" and task["language_code"] == "fra"
-        assert task["compensation_cents"] == 1500 and task["currency"] == "USD"
+        assert task["amount_minor"] == 1500 and task["currency"] == "USD"
         comp = conn.execute(
-            "SELECT amount_cents, provider_mode, currency, approved_by_user_id FROM compensation_records WHERE task_id=%s",
+            "SELECT amount_minor, provider_mode, currency, approved_by_user_id FROM compensation_records WHERE task_id=%s",
             (task["id"],),
         ).fetchone()
-        assert comp["amount_cents"] == 1500 and comp["provider_mode"] == "DISABLED_NO_LIVE_TRANSFER"
+        assert comp["amount_minor"] == 1500 and comp["provider_mode"] == "DISABLED_NO_LIVE_TRANSFER"
         assert comp["currency"] == "USD" and comp["approved_by_user_id"] == payer["id"]
-        ctx = conn.execute("SELECT context FROM flow_instances WHERE id=%s", (inst,)).fetchone()["context"]
+        ctx = conn.execute("SELECT context FROM workflow_runs WHERE id=%s", (inst,)).fetchone()["context"]
         assert ctx["currency"] == "USD" and ctx["finance_approved_by"] == payer["id"]
         for key in (
             "approval.amount.staffing_mission_xof",
@@ -162,7 +162,7 @@ def test_passing_check_then_approval_creates_one_internal_mission_without_an_amo
             (ctx["talent_user_id"],),
         ).fetchone()["n"] == 1
         assert conn.execute(
-            "SELECT COUNT(*) AS n FROM flow_jobs WHERE instance_id=%s AND status<>'done'",
+            "SELECT COUNT(*) AS n FROM step_jobs WHERE instance_id=%s AND status<>'done'",
             (inst,),
         ).fetchone()["n"] == 0
 
@@ -208,7 +208,7 @@ def test_a_failed_grader_does_not_verify_the_language_and_a_retry_can(db_url, mo
         with pytest.raises(FlowError):
             submit_test(conn, started["instanceId"], token, passing("wol"))
         assert conn.execute(
-            "SELECT current_step FROM flow_instances WHERE id=%s",
+            "SELECT current_step FROM workflow_runs WHERE id=%s",
             (started["instanceId"],),
         ).fetchone()["current_step"] == "record_result"
         monkeypatch.setenv("GRADER_BIN", str(GRADER))

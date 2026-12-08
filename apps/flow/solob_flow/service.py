@@ -52,7 +52,7 @@ def _inst_from(row) -> Instance:
 
 
 def _load(conn, instance_id: str, lock: bool = False) -> Instance | None:
-    sql = "SELECT * FROM flow_instances WHERE id=%s"
+    sql = "SELECT * FROM workflow_runs WHERE id=%s"
     if lock:
         sql += " FOR UPDATE"
     row = conn.execute(sql, (instance_id,)).fetchone()
@@ -61,14 +61,14 @@ def _load(conn, instance_id: str, lock: bool = False) -> Instance | None:
 
 def _save(conn, inst: Instance) -> None:
     conn.execute(
-        """UPDATE flow_instances SET status=%s, current_step=%s, context=%s, updated_at=now() WHERE id=%s""",
+        """UPDATE workflow_runs SET status=%s, current_step=%s, context=%s, updated_at=now() WHERE id=%s""",
         (inst.status, inst.current_step, Json(inst.context), inst.id),
     )
 
 
 def _event(conn, instance_id: str, step: str, event_type: str, actor_id, actor_role, payload: dict | None = None) -> None:
     conn.execute(
-        """INSERT INTO flow_events (instance_id, step, event_type, actor_id, actor_role, payload)
+        """INSERT INTO step_runs (instance_id, step, event_type, actor_id, actor_role, payload)
            VALUES (%s,%s,%s,%s,%s,%s)""",
         (instance_id, step, event_type, actor_id, actor_role, Json(payload or {})),
     )
@@ -105,7 +105,7 @@ def view(conn, instance_id: str) -> dict:
         "scorePercent": ctx.get("score_percent"),
         "attemptsUsed": ctx.get("attempts_used") or 0,
         "attemptsRemaining": ctx.get("attempts_remaining"),
-        "amountCents": ctx.get("amount_cents"),
+        "amountCents": ctx.get("amount_minor"),
         "currency": ctx.get("currency") or "USD",
         "taskId": ctx.get("task_id"),
         "definition": inst.definition_key,
@@ -123,7 +123,7 @@ def _store_token(conn, instance_id: str, token: str) -> None:
 
 def start_inquiry(conn, inquiry_id: str, access_token: str | None = None) -> dict:
     key = f"inquiry:{inquiry_id}"
-    row = conn.execute("SELECT id FROM flow_instances WHERE idempotency_key=%s", (key,)).fetchone()
+    row = conn.execute("SELECT id FROM workflow_runs WHERE idempotency_key=%s", (key,)).fetchone()
     if row:
         if access_token:
             with conn.transaction():
@@ -141,7 +141,7 @@ def start_inquiry(conn, inquiry_id: str, access_token: str | None = None) -> dic
     try:
         with conn.transaction():
             conn.execute(
-                """INSERT INTO flow_instances
+                """INSERT INTO workflow_runs
                    (id, definition_key, definition_version, subject_type, subject_id, status, current_step, context, idempotency_key)
                    VALUES (%s,%s,%s,'public_inquiry',%s,'running','intake','{}'::jsonb,%s)""",
                 (inst_id, STAFFING.key, STAFFING.version, inquiry_id, key),
@@ -149,7 +149,7 @@ def start_inquiry(conn, inquiry_id: str, access_token: str | None = None) -> dic
             _store_token(conn, inst_id, token)
             _event(conn, inst_id, "intake", "instance_started", None, None, {"inquiryId": inquiry_id})
     except psycopg.errors.UniqueViolation:
-        row = conn.execute("SELECT id FROM flow_instances WHERE idempotency_key=%s", (key,)).fetchone()
+        row = conn.execute("SELECT id FROM workflow_runs WHERE idempotency_key=%s", (key,)).fetchone()
         inst_id = row["id"]
         if access_token:
             with conn.transaction():
@@ -167,7 +167,7 @@ def _backoff_seconds(attempts: int) -> int:
 def _reclaim(conn) -> None:
     with conn.transaction():
         conn.execute(
-            """UPDATE flow_jobs SET status='pending', locked_at=NULL, updated_at=now()
+            """UPDATE step_jobs SET status='pending', locked_at=NULL, updated_at=now()
                WHERE status='running' AND locked_at < now() - interval '60 seconds'"""
         )
 
@@ -181,7 +181,7 @@ def _defn(inst: Instance):
 
 def _open_approval(conn, inst: Instance) -> None:
     conn.execute(
-        """INSERT INTO flow_approvals (id, instance_id, step, status)
+        """INSERT INTO human_tasks (id, instance_id, step, status)
            VALUES (%s,%s,%s,'pending')
            ON CONFLICT (instance_id, step) DO NOTHING""",
         (handlers.new_id("apr"), inst.id, inst.current_step),
@@ -199,7 +199,7 @@ def drive(conn, instance_id: str) -> dict:
             with conn.transaction():
                 inst = _load(conn, instance_id, lock=True)
                 if inst is None or inst.current_step != step_key:
-                    conn.execute("UPDATE flow_jobs SET status='done', updated_at=now() WHERE id=%s", (job_id,))
+                    conn.execute("UPDATE step_jobs SET status='done', updated_at=now() WHERE id=%s", (job_id,))
                     continue
                 outcome = handlers.run(conn, handler_name, inst)
                 new_inst = after_handler(_defn(inst), inst, outcome)
@@ -209,24 +209,24 @@ def drive(conn, instance_id: str) -> dict:
                 if new_inst.status == "waiting_human":
                     _open_approval(conn, new_inst)
                 conn.execute(
-                    "UPDATE flow_jobs SET status='done', locked_at=NULL, updated_at=now(), last_error=NULL WHERE id=%s",
+                    "UPDATE step_jobs SET status='done', locked_at=NULL, updated_at=now(), last_error=NULL WHERE id=%s",
                     (job_id,),
                 )
         except Exception as e:
             message = e.message if isinstance(e, FlowError) else "Erreur interne du flux."
             code = e.code if isinstance(e, FlowError) else "FLOW_STEP_FAILED"
             with conn.transaction():
-                row = conn.execute("SELECT attempts, max_attempts FROM flow_jobs WHERE id=%s", (job_id,)).fetchone()
+                row = conn.execute("SELECT attempts, max_attempts FROM step_jobs WHERE id=%s", (job_id,)).fetchone()
                 attempts = row["attempts"] if row else 1
                 max_attempts = row["max_attempts"] if row else 5
                 dead = attempts >= max_attempts
                 conn.execute(
-                    """UPDATE flow_jobs SET status=%s, last_error=%s, locked_at=NULL, updated_at=now(),
+                    """UPDATE step_jobs SET status=%s, last_error=%s, locked_at=NULL, updated_at=now(),
                        available_at=now() + make_interval(secs => %s) WHERE id=%s""",
                     ("dead" if dead else "pending", f"{code}: {message}"[:500], _backoff_seconds(attempts), job_id),
                 )
                 if dead:
-                    conn.execute("UPDATE flow_instances SET status='failed', updated_at=now() WHERE id=%s", (instance_id,))
+                    conn.execute("UPDATE workflow_runs SET status='failed', updated_at=now() WHERE id=%s", (instance_id,))
                     _event(conn, instance_id, step_key, "step_failed", None, None, {"code": code})
             if isinstance(e, FlowError):
                 raise
@@ -245,27 +245,27 @@ def _claim(conn, instance_id: str):
             return None
         key = f"{inst.id}:{step.key}"
         conn.execute(
-            """INSERT INTO flow_jobs (instance_id, step, idempotency_key, status)
+            """INSERT INTO step_jobs (instance_id, step, idempotency_key, status)
                VALUES (%s,%s,%s,'pending')
                ON CONFLICT (idempotency_key) DO NOTHING""",
             (inst.id, step.key, key),
         )
-        job = conn.execute("SELECT * FROM flow_jobs WHERE idempotency_key=%s FOR UPDATE", (key,)).fetchone()
+        job = conn.execute("SELECT * FROM step_jobs WHERE idempotency_key=%s FOR UPDATE", (key,)).fetchone()
         if job["status"] == "done":
             # The step is still the current one, so the previous completion did not advance it.
             conn.execute(
-                "UPDATE flow_jobs SET status='pending', attempts=0, last_error=NULL, locked_at=NULL, available_at=now(), updated_at=now() WHERE id=%s",
+                "UPDATE step_jobs SET status='pending', attempts=0, last_error=NULL, locked_at=NULL, available_at=now(), updated_at=now() WHERE id=%s",
                 (job["id"],),
             )
         elif job["status"] == "dead":
-            conn.execute("UPDATE flow_instances SET status='failed', updated_at=now() WHERE id=%s AND status='running'", (inst.id,))
+            conn.execute("UPDATE workflow_runs SET status='failed', updated_at=now() WHERE id=%s AND status='running'", (inst.id,))
             return None
         elif job["status"] == "running":
             return None
         elif job["status"] != "pending":
             return None
         claimed = conn.execute(
-            """UPDATE flow_jobs SET status='running', attempts=attempts+1, locked_at=now(), locked_by=%s, updated_at=now()
+            """UPDATE step_jobs SET status='running', attempts=attempts+1, locked_at=now(), locked_by=%s, updated_at=now()
                WHERE id=%s AND status='pending' AND available_at <= now()
                RETURNING id""",
             (LOCK_OWNER, job["id"]),
@@ -352,7 +352,7 @@ def set_amount(conn, instance_id: str, amount_cents: int, actor: dict) -> dict:
         if inst.current_step != "finance_amount":
             raise FlowError(409, "NOT_WAITING_FINANCE", "Le montant se saisit quand le dossier attend la comptabilité.")
         ctx = dict(inst.context)
-        ctx["amount_cents"] = amount_cents
+        ctx["amount_minor"] = amount_cents
         ctx["currency"] = "USD"
         ctx["amount_entered_by"] = actor["id"]
         ctx["amount_entered_by_role"] = actor["role"]
@@ -403,7 +403,7 @@ def decide_human(conn, instance_id: str, decision: str, reason: str, actor: dict
             if inst.current_step == "human_review" and actor.get("role") == FINANCE_ROLE:
                 raise FlowError(403, "FORBIDDEN_ROLE", "La comptabilité n'approuve pas la candidature. Elle approuve le montant.")
             approval = conn.execute(
-                "SELECT status, reason FROM flow_approvals WHERE instance_id=%s AND step=%s FOR UPDATE",
+                "SELECT status, reason FROM human_tasks WHERE instance_id=%s AND step=%s FOR UPDATE",
                 (instance_id, target),
             ).fetchone()
             if approval and approval["status"] in ("approved", "rejected"):
@@ -426,16 +426,16 @@ def decide_human(conn, instance_id: str, decision: str, reason: str, actor: dict
                 stored = reason or None
                 status_name = "approved" if decision == "approve" else "rejected"
                 conn.execute(
-                    """INSERT INTO flow_approvals (id, instance_id, step, status, reason, decided_by, decided_at)
+                    """INSERT INTO human_tasks (id, instance_id, step, status, reason, decided_by, decided_at)
                        VALUES (%s,%s,%s,%s,%s,%s,now())
                        ON CONFLICT (instance_id, step) DO UPDATE
                          SET status=EXCLUDED.status, reason=EXCLUDED.reason, decided_by=EXCLUDED.decided_by, decided_at=now()
-                       WHERE flow_approvals.status='pending'""",
+                       WHERE human_tasks.status='pending'""",
                     (handlers.new_id("apr"), instance_id, target, status_name, stored, actor["id"]),
                 )
                 _event(
                     conn, instance_id, target, "approval_decided", actor["id"], actor["role"],
-                    {"decision": decision, "amountMinor": new_inst.context.get("amount_cents"), "currency": new_inst.context.get("currency")},
+                    {"decision": decision, "amountMinor": new_inst.context.get("amount_minor"), "currency": new_inst.context.get("currency")},
                 )
                 _event(conn, instance_id, new_inst.current_step, "step_entered", actor["id"], actor["role"], {})
                 if target == "finance_amount":
@@ -446,7 +446,7 @@ def decide_human(conn, instance_id: str, decision: str, reason: str, actor: dict
                     )
                     handlers._audit(
                         conn, actor["id"], actor["role"], "AMOUNT_DECIDED", "FLOW_INSTANCE", instance_id, "SUCCESS",
-                        {"decision": decision, "currency": "USD", "amountMinor": new_inst.context.get("amount_cents")},
+                        {"decision": decision, "currency": "USD", "amountMinor": new_inst.context.get("amount_minor")},
                     )
     except FlowError as e:
         if e.code == "UNVERIFIED_LANGUAGE_PROFICIENCY":
@@ -460,7 +460,7 @@ def decide_human(conn, instance_id: str, decision: str, reason: str, actor: dict
 
 def start_quote(conn, inquiry_id: str) -> dict:
     key = f"quote:{inquiry_id}"
-    row = conn.execute("SELECT id FROM flow_instances WHERE idempotency_key=%s", (key,)).fetchone()
+    row = conn.execute("SELECT id FROM workflow_runs WHERE idempotency_key=%s", (key,)).fetchone()
     if row:
         drive(conn, row["id"])
         return view(conn, row["id"])
@@ -474,14 +474,14 @@ def start_quote(conn, inquiry_id: str) -> dict:
     try:
         with conn.transaction():
             conn.execute(
-                """INSERT INTO flow_instances
+                """INSERT INTO workflow_runs
                    (id, definition_key, definition_version, subject_type, subject_id, status, current_step, context, idempotency_key)
                    VALUES (%s,%s,%s,'public_inquiry',%s,'running','intake','{}'::jsonb,%s)""",
                 (inst_id, SALES.key, SALES.version, inquiry_id, key),
             )
             _event(conn, inst_id, "intake", "instance_started", None, None, {"inquiryId": inquiry_id})
     except psycopg.errors.UniqueViolation:
-        row = conn.execute("SELECT id FROM flow_instances WHERE idempotency_key=%s", (key,)).fetchone()
+        row = conn.execute("SELECT id FROM workflow_runs WHERE idempotency_key=%s", (key,)).fetchone()
         inst_id = row["id"]
     drive(conn, inst_id)
     return view(conn, inst_id)
@@ -532,7 +532,7 @@ def _decide_sales(conn, instance_id: str, decision: str, reason: str, actor: dic
         else:
             raise FlowError(409, "NOT_WAITING_HUMAN", "Ce dossier n'est pas en attente de cette décision.")
         approval = conn.execute(
-            "SELECT status FROM flow_approvals WHERE instance_id=%s AND step=%s FOR UPDATE",
+            "SELECT status FROM human_tasks WHERE instance_id=%s AND step=%s FOR UPDATE",
             (instance_id, step),
         ).fetchone()
         if approval and approval["status"] in ("approved", "rejected"):
@@ -547,15 +547,15 @@ def _decide_sales(conn, instance_id: str, decision: str, reason: str, actor: dic
         _save(conn, new_inst)
         status_name = "rejected" if decision in ("reject", "lost") else "approved"
         conn.execute(
-            """INSERT INTO flow_approvals (id, instance_id, step, status, reason, decided_by, decided_at)
+            """INSERT INTO human_tasks (id, instance_id, step, status, reason, decided_by, decided_at)
                VALUES (%s,%s,%s,%s,%s,%s,now())
                ON CONFLICT (instance_id, step) DO UPDATE
                  SET status=EXCLUDED.status, reason=EXCLUDED.reason, decided_by=EXCLUDED.decided_by, decided_at=now()
-               WHERE flow_approvals.status='pending'""",
+               WHERE human_tasks.status='pending'""",
             (handlers.new_id("apr"), instance_id, step, status_name, reason or None, actor["id"]),
         )
         _event(conn, instance_id, step, "approval_decided", actor["id"], actor["role"],
-               {"decision": decision, "amountMinor": new_inst.context.get("amount_cents"), "currency": "USD"})
+               {"decision": decision, "amountMinor": new_inst.context.get("amount_minor"), "currency": "USD"})
         if step == "finance_amount":
             conn.execute(
                 """UPDATE flow_amounts SET status=%s, finance_approved_by=%s, finance_approved_at=now()
@@ -564,7 +564,7 @@ def _decide_sales(conn, instance_id: str, decision: str, reason: str, actor: dic
             )
             handlers._audit(
                 conn, actor["id"], actor["role"], "AMOUNT_DECIDED", "FLOW_INSTANCE", instance_id, "SUCCESS",
-                {"decision": decision, "currency": "USD", "amountMinor": new_inst.context.get("amount_cents"), "flow": "sales"},
+                {"decision": decision, "currency": "USD", "amountMinor": new_inst.context.get("amount_minor"), "flow": "sales"},
             )
     return drive(conn, instance_id)
 
@@ -637,7 +637,7 @@ def kick_pending(conn, limit: int = 5) -> int:
     rows = conn.execute(
         """SELECT i.id FROM public_inquiries i
            WHERE i.kind='talent' AND i.service='staffing'
-             AND NOT EXISTS (SELECT 1 FROM flow_instances f WHERE f.idempotency_key = 'inquiry:' || i.id)
+             AND NOT EXISTS (SELECT 1 FROM workflow_runs f WHERE f.idempotency_key = 'inquiry:' || i.id)
            ORDER BY i.created_at LIMIT %s""",
         (limit,),
     ).fetchall()
@@ -648,7 +648,7 @@ def kick_pending(conn, limit: int = 5) -> int:
         except Exception:
             log.exception("kick inquiry %s", row["id"])
     stuck = conn.execute(
-        """SELECT id FROM flow_instances
+        """SELECT id FROM workflow_runs
            WHERE status='running' AND updated_at < now() - interval '5 seconds'
            ORDER BY updated_at LIMIT %s""",
         (limit,),

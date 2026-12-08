@@ -472,7 +472,7 @@ fn summary(row: &FlowRow) -> String {
         "finance_amount" => "En attente de la comptabilité. Le montant en cents USD est saisi par une personne, puis approuvé par le rôle Comptabilité et Finance. Aucun seuil de montant n'est appliqué.".into(),
         "assign_mission" => "L'affectation à la mission est en cours.".into(),
         "done" => {
-            let cents = ctx.get("amount_cents").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_else(|| "—".into());
+            let cents = ctx.get("amount_minor").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_else(|| "—".into());
             format!("Approuvée. Mission interne affectée. Montant approuvé par la comptabilité : {cents} cents USD. Aucun virement n'est lancé.")
         }
         "rejected" => {
@@ -505,7 +505,7 @@ async fn load_by_token(s: &AppState, token: &str) -> Result<Option<FlowRow>, App
         "SELECT i.id, i.status, i.current_step AS step, i.context::text AS context_text, \
          COALESCE(q.full_name, '') AS full_name, COALESCE(q.email, '') AS email, \
          COALESCE(q.languages, '') AS languages, COALESCE(q.skills, '') AS skills, COALESCE(q.message, '') AS message \
-         FROM flow_instances i JOIN flow_access_sessions t ON t.instance_id = i.id \
+         FROM workflow_runs i JOIN flow_access_sessions t ON t.instance_id = i.id \
          LEFT JOIN public_inquiries q ON q.id = i.subject_id \
          WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND t.expires_at > now()",
     )
@@ -520,7 +520,7 @@ async fn load_instance(s: &AppState, id: &str) -> Result<Option<FlowRow>, AppErr
         "SELECT i.id, i.status, i.current_step AS step, i.context::text AS context_text, \
          COALESCE(q.full_name, '') AS full_name, COALESCE(q.email, '') AS email, \
          COALESCE(q.languages, '') AS languages, COALESCE(q.skills, '') AS skills, COALESCE(q.message, '') AS message \
-         FROM flow_instances i LEFT JOIN public_inquiries q ON q.id = i.subject_id \
+         FROM workflow_runs i LEFT JOIN public_inquiries q ON q.id = i.subject_id \
          WHERE i.id = $1 AND i.definition_key = 'staffing_language_mission'",
     )
     .bind(id)
@@ -534,7 +534,7 @@ async fn load_inbox(s: &AppState) -> Result<Vec<FlowRow>, AppError> {
         "SELECT i.id, i.status, i.current_step AS step, i.context::text AS context_text, \
          COALESCE(q.full_name, '') AS full_name, COALESCE(q.email, '') AS email, \
          COALESCE(q.languages, '') AS languages, COALESCE(q.skills, '') AS skills, COALESCE(q.message, '') AS message \
-         FROM flow_instances i LEFT JOIN public_inquiries q ON q.id = i.subject_id \
+         FROM workflow_runs i LEFT JOIN public_inquiries q ON q.id = i.subject_id \
          WHERE i.definition_key = 'staffing_language_mission' \
          ORDER BY CASE WHEN i.status = 'waiting_human' THEN 0 ELSE 1 END, i.updated_at DESC LIMIT 100",
     )

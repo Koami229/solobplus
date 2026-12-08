@@ -81,18 +81,18 @@ def request_code(conn, email: str, ip_key: str, mailer: Mailer) -> dict:
             status = mailer.send(email, subject, body)
             stored = body if status == "logged" else "Code de suivi envoyé. Le code n'est pas recopié ici."
             conn.execute(
-                """INSERT INTO flow_outbox (id, to_email, subject, body, status, sent_at)
+                """INSERT INTO outbox (id, to_email, subject, body, status, sent_at)
                    VALUES (%s,%s,%s,%s,%s, CASE WHEN %s='held' THEN NULL ELSE now() END)""",
                 (new_id("out"), email, subject, stored, status, status),
             )
             inst = conn.execute(
-                """SELECT id FROM flow_instances
+                """SELECT id FROM workflow_runs
                    WHERE definition_key='staffing_language_mission' AND subject_id=%s""",
                 (inquiry["id"],),
             ).fetchone()
             if inst:
                 conn.execute(
-                    """INSERT INTO flow_events (instance_id, step, event_type, payload)
+                    """INSERT INTO step_runs (instance_id, step, event_type, payload)
                        VALUES (%s,'access','access_code_requested',%s)""",
                     (inst["id"], Json({"ip": ip_key})),
                 )
@@ -124,7 +124,7 @@ def redeem_code(conn, email: str, code: str, ip_key: str) -> dict:
     inquiry = conn.execute(
         """SELECT i.id AS inquiry_id, f.id AS instance_id
            FROM public_inquiries i
-           JOIN flow_instances f ON f.subject_id=i.id AND f.definition_key='staffing_language_mission'
+           JOIN workflow_runs f ON f.subject_id=i.id AND f.definition_key='staffing_language_mission'
            WHERE i.kind='talent' AND lower(i.email)=%s
            ORDER BY i.created_at DESC LIMIT 1""",
         (email,),
@@ -150,7 +150,7 @@ def redeem_code(conn, email: str, code: str, ip_key: str) -> dict:
             (new_id("fas"), inquiry["instance_id"], email, _hash(token)),
         )
         conn.execute(
-            """INSERT INTO flow_events (instance_id, step, event_type, payload)
+            """INSERT INTO step_runs (instance_id, step, event_type, payload)
                VALUES (%s,'access','access_session_started',%s)""",
             (inquiry["instance_id"], Json({"ip": ip_key})),
         )

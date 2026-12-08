@@ -31,6 +31,7 @@ describe.skipIf(!enabled)('External PostgreSQL 16 integration (pg.Pool via DATAB
       '012_flow_engine.sql',
       '013_staffing_finance_access.sql',
       '014_sales_flow.sql',
+      '015_architecture_names.sql',
     ]);
   });
 

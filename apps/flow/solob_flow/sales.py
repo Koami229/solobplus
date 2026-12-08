@@ -122,18 +122,18 @@ def sales_record_send(conn, inst: Instance) -> dict:
         draft_stored = draft if status == "logged" else "Message remis au transport. Le texte n'est pas recopié ici."
     new_id = _ids()
     conn.execute(
-        """INSERT INTO flow_outbox (id, to_email, subject, body, status, sent_at)
+        """INSERT INTO outbox (id, to_email, subject, body, status, sent_at)
            VALUES (%s,%s,%s,%s,%s, CASE WHEN %s='held' THEN NULL ELSE now() END)""",
         (new_id("out"), email, subject, draft_stored, status, status),
     )
     for kind, days in (("relance_j3", 3), ("relance_j7", 7)):
         conn.execute(
-            """INSERT INTO flow_timers (id, instance_id, kind, wake_at, payload)
+            """INSERT INTO timers (id, instance_id, kind, wake_at, payload)
                VALUES (%s,%s,%s, now() + make_interval(days => %s), %s)""",
             (new_id("tmr"), inst.id, kind, days, Json({"status": "held", "note": "Relance non envoyée."})),
         )
         conn.execute(
-            """INSERT INTO flow_outbox (id, to_email, subject, body, status)
+            """INSERT INTO outbox (id, to_email, subject, body, status)
                VALUES (%s,%s,%s,%s,'held')""",
             (new_id("out"), email, f"Relance {kind}", "Relance non envoyée. Elle reprend le brouillon déjà approuvé, sans prix ajouté."),
         )
@@ -158,7 +158,7 @@ def sales_create_project(conn, inst: Instance) -> dict:
     category = inst.context.get("category")
     if category not in BUSINESS_CATEGORIES:
         raise FlowError(409, "CATEGORY_REQUIRED", "La catégorie doit être l'une de celles déjà prévues.")
-    amount = inst.context.get("amount_cents")
+    amount = inst.context.get("amount_minor")
     finance_id = inst.context.get("finance_approved_by")
     actor = inst.context.get("outcome_by") or finance_id
     if amount is None or not finance_id or not actor:
@@ -176,7 +176,7 @@ def sales_create_project(conn, inst: Instance) -> dict:
     conn.execute(
         """INSERT INTO business_projects
            (id, organization_id, client_user_id, title, service_mode, service_category, status, description,
-            deliverables_spec, acceptance_criteria, target_languages_json, budget_amount_cents, estimated_cost_cents, currency)
+            deliverables_spec, acceptance_criteria, target_languages_json, amount_minor, estimated_amount_minor, currency)
            VALUES (%s,%s,%s,%s,'MANAGED_PROJECT',%s,'SUBMITTED',%s,%s,%s,%s::jsonb,%s,%s,'USD')""",
         (
             pid, org_id, actor, title, category,
@@ -194,4 +194,4 @@ def sales_create_project(conn, inst: Instance) -> dict:
     )
     _audit(conn, actor, "finance", "SALES_PROJECT_CREATED", "PROJECT", pid, "SUCCESS",
            {"category": category, "currency": "USD", "amountMinor": amount, "financeApprovedBy": finance_id})
-    return {"project_id": pid, "currency": "USD", "amount_cents": amount}
+    return {"project_id": pid, "currency": "USD", "amount_minor": amount}
