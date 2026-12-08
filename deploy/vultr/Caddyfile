@@ -1,0 +1,4 @@
+# Caddy on the Vultr VM. Replace SOLOB_DOMAIN before use. Nothing here is deployed by CI.
+{$SOLOB_DOMAIN:example.online.invalid} {
+	reverse_proxy 127.0.0.1:8100
+}
