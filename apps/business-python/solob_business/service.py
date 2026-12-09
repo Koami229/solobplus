@@ -185,6 +185,7 @@ class BusinessService:
                     actor.email, currency,
                 )
             pid = new_id("prj")
+            exec_(c, "SELECT set_config('app.org_id', %s, false)", org_id)
             exec_(
                 c,
                 """INSERT INTO business_projects (id,organization_id,client_user_id,title,service_mode,service_category,status,
@@ -636,6 +637,8 @@ class BusinessService:
         role(actor, {"org_client", "operator", "admin"})
 
         def run(c):
+            # The denial audit has to see the row. Organisation clients are still refused below.
+            exec_(c, "SELECT set_config('app.staff', '1', false)")
             r = one(c, """SELECT dr.*, p.client_user_id, p.title AS project_title, p.service_mode
                           FROM delivery_reports dr JOIN business_projects p ON p.id=dr.project_id WHERE dr.id=%s""", report_id)
             if r is None:

@@ -1,6 +1,7 @@
 """One transaction per business action. A denial rolls back, then its audit row is committed."""
 from __future__ import annotations
 import json
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -8,8 +9,13 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Json, set_json_loads
 from psycopg_pool import ConnectionPool, PoolTimeout
 
-from .errors import AppError, Denied
+from .errors import Actor, AppError, Denied
 from .ids import new_id
+
+# Set by the HTTP layer for the duration of a request. Operators, reviewers and
+# contributors are platform staff. An organisation client is limited to its organisation.
+ACTOR: ContextVar[Actor | None] = ContextVar("business_actor", default=None)
+PLATFORM = {"operator", "admin", "reviewer", "contributor"}
 
 
 def _jsonable(value):
@@ -34,6 +40,25 @@ def convert_row(row):
 
 def _prepare(conn):
     set_json_loads(json.loads, conn)
+    conn.execute("SET ROLE solob_app")
+    conn.execute("SELECT set_config('app.staff', '0', false), set_config('app.org_id', '', false)")
+    if not conn.autocommit:
+        conn.commit()
+
+
+def apply_scope(conn, actor: Actor | None):
+    if actor is None or actor.role in PLATFORM:
+        conn.execute("SELECT set_config('app.staff', '1', false), set_config('app.org_id', '', false)")
+        return
+    if actor.role == "org_client":
+        row = conn.execute(
+            "SELECT id FROM organizations WHERE owner_user_id=%s ORDER BY created_at LIMIT 1",
+            (actor.id,),
+        ).fetchone()
+        org = row["id"] if row else ""
+        conn.execute("SELECT set_config('app.staff', '0', false), set_config('app.org_id', %s, false)", (org,))
+        return
+    conn.execute("SELECT set_config('app.staff', '0', false), set_config('app.org_id', '', false)")
 
 
 class Db:
@@ -64,6 +89,7 @@ class Db:
             raise AppError(503, "DATABASE_UNAVAILABLE", "Business database is unavailable.") from e
         try:
             try:
+                apply_scope(conn, ACTOR.get())
                 result = fn(conn)
                 conn.commit()
                 return result

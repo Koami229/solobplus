@@ -52,7 +52,43 @@ async fn migrations_are_idempotent() {
     let Some(pool) = fresh_db().await else { return };
     assert!(db::migrate(&pool).await.unwrap().is_empty());
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM schema_migrations").fetch_one(&pool).await.unwrap();
-    assert_eq!(n, 10);
+    assert_eq!(n, 11);
+}
+
+#[tokio::test]
+async fn app_role_sees_one_org_and_the_owner_is_forced() {
+    let Some(pool) = fresh_db().await else { return };
+    let url = std::env::var("TEST_DATABASE_ADMIN_URL").unwrap();
+    let name: String = sqlx::query_scalar("SELECT current_database()").fetch_one(&pool).await.unwrap();
+    let app_url = format!("{}/{}", url.rsplit_once('/').unwrap().0, name);
+    sqlx::query("INSERT INTO users (id,email,password_hash,full_name,role,pillar) VALUES ('usr_rls','rls@example.org','x','R','admin','core')").execute(&pool).await.unwrap();
+    for (org, title) in [("org_live_a", "Dossier A"), ("org_live_b", "Dossier B")] {
+        sqlx::query("INSERT INTO organizations (id,owner_user_id,name,country,industry,contact_email,billing_currency,verified) VALUES ($1,'usr_rls',$2,'BJ','business','rls@example.org','USD',FALSE)")
+            .bind(org).bind(title).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO business_projects (id,organization_id,client_user_id,title,service_mode,service_category,status,description,deliverables_spec,acceptance_criteria,target_languages_json,amount_minor,estimated_amount_minor,currency) VALUES ($1,$2,'usr_rls',$3,'MANAGED_PROJECT','MULTILINGUAL_DATA_PREP','SUBMITTED','d','d','d','[]'::jsonb,0,0,'USD')")
+            .bind(format!("prj_{org}")).bind(org).bind(title).execute(&pool).await.unwrap();
+    }
+    let app = db::app_pool(&app_url).await.unwrap();
+    let who: (String, String) = sqlx::query_as("SELECT current_user, current_setting('app.staff', true)").fetch_one(&app).await.unwrap();
+    assert_eq!(who.0, "solob_app");
+    assert_eq!(who.1, "0");
+    let hidden: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM business_projects WHERE title LIKE 'Dossier %'").fetch_one(&app).await.unwrap();
+    assert_eq!(hidden, 0);
+    let mut tx = db::org_tx(&app, "org_live_a").await.unwrap();
+    let one: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM business_projects WHERE title LIKE 'Dossier %'").fetch_one(&mut *tx).await.unwrap();
+    let title: String = sqlx::query_scalar("SELECT title FROM business_projects WHERE title LIKE 'Dossier %'").fetch_one(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(one, 1);
+    assert_eq!(title, "Dossier A");
+    let mut tx = db::staff_tx(&app).await.unwrap();
+    let both: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM business_projects WHERE title LIKE 'Dossier %'").fetch_one(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(both, 2);
+    let mut conn = pool.acquire().await.unwrap();
+    sqlx::query("SET ROLE solob_migrator").execute(&mut *conn).await.unwrap();
+    sqlx::query("SELECT set_config('app.staff', '0', false), set_config('app.org_id', '', false)").execute(&mut *conn).await.unwrap();
+    let owner_blind: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM business_projects WHERE title LIKE 'Dossier %'").fetch_one(&mut *conn).await.unwrap();
+    assert_eq!(owner_blind, 0, "FORCE ROW LEVEL SECURITY applies to the table owner");
 }
 
 #[tokio::test]

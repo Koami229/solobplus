@@ -522,7 +522,10 @@ pub async fn ui_search(State(s): State<AppState>, hm: HeaderMap, axum::extract::
             if rbac::BUSINESS_ROLES.contains(&u.role.as_str()) {
                 let sql = if STAFF.contains(&u.role.as_str()) { "SELECT title, status FROM business_projects WHERE to_tsvector('french', title) @@ websearch_to_tsquery('french', $1) LIMIT 20" }
                           else { "SELECT title, status FROM business_projects WHERE client_user_id=$2 AND to_tsvector('french', title) @@ websearch_to_tsquery('french', $1) LIMIT 20" };
-                let ms: Vec<(String, String)> = sqlx::query_as(sql).bind(&term).bind(&u.id).fetch_all(&s.pool).await?;
+                let org: String = sqlx::query_scalar("SELECT id FROM organizations WHERE owner_user_id=$1 ORDER BY created_at LIMIT 1").bind(&u.id).fetch_optional(&s.pool).await?.unwrap_or_default();
+                let mut tx = if STAFF.contains(&u.role.as_str()) { crate::db::staff_tx(&s.pool).await? } else { crate::db::org_tx(&s.pool, &org).await? };
+                let ms: Vec<(String, String)> = sqlx::query_as(sql).bind(&term).bind(&u.id).fetch_all(&mut *tx).await?;
+                tx.commit().await?;
                 out += "<div class=\"card\"><h2>Missions</h2>";
                 if ms.is_empty() { out += "<p>Aucun résultat.</p>"; }
                 for (t, st) in ms { out += &format!("<p>{} — {}</p>", esc(&t), esc(&st)); }
