@@ -30,7 +30,7 @@ L'IA propose, les règles décident, l'humain valide. SOLOB devient la plateform
 |---|---|---|---|---|
 | gateway-rust | Rust · Axum 0.7 · sqlx | 3 329 lignes | Seul service exposé : auth Argon2id, sessions, CSRF, RBAC, limite de débit, audit, pages SSR sans JS, démo, devis, annotation | Réutiliser |
 | school-python | Python · FastAPI · psycopg | 970 lignes | Profil, catalogue, documents, tuteur ancré sur sources, exercices, notation | Réutiliser dans solob-flow |
-| business-java | Java 21 | 1 222 lignes | Projets, matching de talents, tâches, revues | Porter en Python |
+| business-python | Python | service interne :8102 | Projets, matching de talents, tâches, revues. Même contrat HTTP que le service Java. | En service. Les sources Java restent pour la suite de caractérisation. |
 | grading-cpp | C++20 | 78 lignes | Bibliothèque de notation | Porter en Python |
 | solob-ai | Python · PyTorch CPU | 2 486 lignes | Corpus langues africaines, tokeniseur, entraînement, évaluation | Garder hors démo |
 | solob-local-rs | Rust · candle | 271 lignes | Serveur d'inférence du modèle SOLOB (petit modèle, réponses marquées expérimentales) | Fournisseur optionnel |
@@ -40,7 +40,7 @@ L'IA propose, les règles décident, l'humain valide. SOLOB devient la plateform
 
 - Les PR #12 à #17 ne sont pas modifiées. Le travail courant part de `staging/integration-nuit-wave4`, qui est poussée. Les PR #18, #19 et #20 y sont fusionnées.
 - Le code actif est sous `apps/` (gateway, flow, school, business, grading) et `ml/` (solob-ai, solob-local). L'archive Next.js n'est plus dans la CI.
-- Ce qui reste à aligner sur ce document : noms de tables, YAML comme seule définition, RLS par organisation, portage de Java et du correcteur, client d'inférence Vultr, métriques et centre de commande, fichiers de déploiement. Rien n'est déployé.
+- Le service Business lancé par compose est Python. Les sources Java restent dans `apps/business` pour rejouer la même suite. Les connexions du gateway et du moteur utilisent encore le propriétaire des tables : RLS n'est pas forcé. Les sources C++ du correcteur sont encore dans l'arbre. Rien n'est déployé.
 
 ## Concept produit
 

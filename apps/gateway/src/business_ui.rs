@@ -169,7 +169,7 @@ pub async fn ui_business_action(State(s): State<AppState>, Path(action): Path<St
     Ok(html(if ok { 200 } else { st }, render(&s, &u, &tok, Some((ok, msg)), None).await?))
 }
 
-/// GET /business/matches?projectId=… — read-only ranking page (operator/admin enforced by Java).
+/// GET /business/matches?projectId=… — read-only ranking page (operator/admin enforced by the business service).
 pub async fn ui_business_matches(State(s): State<AppState>, hm: HeaderMap, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Result<Response, AppError> {
     let (u, tok) = session(&s, &hm).await?;
     let pid = q.get("projectId").cloned().unwrap_or_default();

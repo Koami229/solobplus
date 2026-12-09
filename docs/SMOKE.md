@@ -7,7 +7,7 @@
 |---|---|---|---|---|---|
 | gateway (Rust) | `gateway-rust/Dockerfile` | racine du dépôt (embarque `db/migrations`) | `rust:1-bookworm` → `distroless/cc-debian12:nonroot` | `nonroot` | `solob-gateway healthcheck` (GET `/api/health`, BD comprise) |
 | school (Python + correcteur C++) | `school/Dockerfile` | `apps/` | `debian:bookworm-slim` + `python:3.13-slim-bookworm` | `10001` | GET `/health` |
-| business (Java 21) | `business/Dockerfile` | `business/` | `maven:3.9-eclipse-temurin-21` → `eclipse-temurin:21-jre-alpine` | `10001` | GET `/health` |
+| business (Python) | `business-python/Dockerfile` | `apps/` | `python:3.13-slim-bookworm` | `10001` | GET `/health` |
 
 Toutes les images sont multi-étapes, tournent sans root et sans capacités (`cap_drop: ALL`, `read_only`, `no-new-privileges`). Le service `migrate` (image gateway, commande `migrate`) applique les migrations additives `db/migrations/0*.sql` une fois, sous verrou consultatif, avant le démarrage de School et de Business.
 
