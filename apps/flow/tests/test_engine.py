@@ -118,6 +118,9 @@ def test_yaml_is_the_only_graph():
     assert FINANCE.steps["simulate_payment"].arch_type == "action"
     assert PAYOUT.steps["second_approval"].arch_type == "humain"
     assert PAYOUT.steps["batch_simulated"].arch_type is None
+    from solob_flow.definition import PURCHASE, SUPPORT
+    assert SUPPORT.steps["triage"].arch_type == "ia" and SUPPORT.steps["risk"].arch_type == "regle"
+    assert PURCHASE.steps["compare"].arch_type == "action" and PURCHASE.steps["explain"].arch_type == "ia"
 
 
 def test_language_test_states_the_terms_the_grader_looks_for():

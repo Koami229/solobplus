@@ -1,0 +1,67 @@
+key: purchase_request
+version: 1
+start: intake
+steps:
+  - key: intake
+    type: action
+    kind: system
+    handler: purchase_intake
+    to: control
+  - key: control
+    type: regle
+    kind: system
+    handler: purchase_control
+    to: draft_rfq
+  - key: draft_rfq
+    type: ia
+    kind: system
+    handler: purchase_draft_rfq
+    to: compare
+  - key: compare
+    type: action
+    kind: system
+    handler: purchase_compare
+    to: explain
+  - key: explain
+    type: ia
+    kind: system
+    handler: purchase_explain
+    to: finance_amount
+  - key: finance_amount
+    type: humain
+    kind: human
+    transitions:
+      - {to: place_order, when: purchase_amount_ready}
+      - {to: close_refused, when: rejected}
+  - key: place_order
+    type: action
+    kind: system
+    handler: purchase_place_order
+    to: track
+  - key: track
+    type: action
+    kind: system
+    handler: purchase_track
+    transitions:
+      - {to: delay_review, when: purchase_late}
+      - {to: ordered}
+  - key: delay_review
+    type: humain
+    kind: human
+    transitions:
+      - {to: note_delay, when: delay_acknowledged}
+      - {to: close_refused, when: rejected}
+  - key: note_delay
+    type: action
+    kind: system
+    handler: purchase_note_delay
+    to: ordered
+  - key: close_refused
+    type: action
+    kind: system
+    handler: purchase_close_refused
+    to: refused
+  - key: ordered
+    kind: terminal
+  - key: refused
+    kind: terminal

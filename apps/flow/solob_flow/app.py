@@ -12,7 +12,9 @@ from .config import resolve_service_secret, service_secret_from_env
 from .errors import FlowError
 from .access import GENERIC_REQUEST, redeem_code, request_code
 from .mailer import mailer_from_env
-from .service import apply_command, connect, start_document, start_inquiry, start_payout, start_quote
+from .service import (
+    apply_command, connect, start_document, start_inquiry, start_payout, start_purchase, start_quote, start_ticket,
+)
 from . import worker
 
 REVIEW_ROLES = {"reviewer", "operator", "admin"}
@@ -77,6 +79,18 @@ def create_app(database_url: Optional[str] = None, service_secret: Optional[str]
         for row in runs:
             lines.append(f'solob_workflow_runs{{status="{row["status"]}"}} {row["n"]}')
         return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
+
+    @app.post("/v1/support/tickets/{ticket_id}/start")
+    def start_support_ticket(ticket_id: str, x_solob_service_secret: str = Header(default="")):
+        authorized(x_solob_service_secret)
+        with connect(db_url) as conn:
+            return start_ticket(conn, ticket_id)
+
+    @app.post("/v1/purchasing/requests/{request_id}/start")
+    def start_purchase_request(request_id: str, x_solob_service_secret: str = Header(default="")):
+        authorized(x_solob_service_secret)
+        with connect(db_url) as conn:
+            return start_purchase(conn, request_id)
 
     @app.post("/v1/finance/documents/{document_id}/start")
     def start_finance_document(document_id: str, x_solob_service_secret: str = Header(default="")):
