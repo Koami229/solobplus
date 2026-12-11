@@ -765,6 +765,7 @@ def edit_proposal(conn, instance_id: str, actor: dict, draft: str, category: str
     if not draft or len(draft) > 8000:
         raise FlowError(400, "DRAFT_REQUIRED", "Le brouillon relu est vide ou trop long.")
     from .engine import BUSINESS_CATEGORIES
+    from .redaction import assert_grounded
     from .sales import assert_no_invention, _source
     if category and category not in BUSINESS_CATEGORIES:
         raise FlowError(400, "CATEGORY_REQUIRED", "Cette catégorie n'est pas dans la liste déjà prévue.")
@@ -774,7 +775,9 @@ def edit_proposal(conn, instance_id: str, actor: dict, draft: str, category: str
             raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
         if inst.current_step != "proposal_review":
             raise FlowError(409, "NOT_WAITING_HUMAN", "Le brouillon se relit avant l'approbation commerciale.")
-        assert_no_invention(draft, _source(inst.context))
+        source = _source(inst.context)
+        assert_no_invention(draft, source)
+        assert_grounded(draft, source)
         ctx = dict(inst.context)
         ctx["draft_text"] = draft
         if category:
@@ -898,6 +901,11 @@ def apply_command(conn, *, command: str, instance_id: str | None, access_token: 
         elif command == "retry_step":
             body = retry_dead_step(conn, (answers or {}).get("jobId"), actor or {})
             status = 200
+        elif command == "record_reply":
+            if not instance_id:
+                raise FlowError(400, "INSTANCE_REQUIRED", "Le dossier est requis.")
+            body = record_reply(conn, instance_id, actor or {}, reason or "")
+            status = 200
         else:
             raise FlowError(400, "UNKNOWN_COMMAND", "Commande inconnue.")
     except FlowError as e:
@@ -923,6 +931,34 @@ def _remember(conn, key: str, instance_id, command: str, status: int, body: dict
         log.exception("idempotency write failed")
 
 
+def record_reply(conn, instance_id: str, actor: dict, note: str) -> dict:
+    """A human records that the prospect answered. Later reminders stop. Nothing is sent."""
+    _require_reviewer(conn, actor)
+    note = (note or "").strip()
+    if not note or len(note) > 2000:
+        raise FlowError(400, "REASON_REQUIRED", "Indiquez ce que la réponse contient, sans ajouter de fait nouveau.")
+    from .sales import _crm
+    with conn.transaction():
+        inst = _load(conn, instance_id, lock=True)
+        if inst is None or inst.definition_key != SALES.key:
+            raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
+        if inst.current_step not in ("await_send", "await_outcome"):
+            raise FlowError(409, "NOT_WAITING_HUMAN", "Une réponse se note après le brouillon, avant la clôture.")
+        if inst.context.get("reply_at"):
+            return view(conn, instance_id)
+        ctx = dict(inst.context)
+        ctx["reply_at"] = datetime.now(timezone.utc).isoformat()
+        ctx["reply_note"] = note
+        _save(conn, inst.clone(context=ctx))
+        conn.execute(
+            "UPDATE timers SET fired_at=now() WHERE instance_id=%s AND fired_at IS NULL",
+            (instance_id,),
+        )
+        _event(conn, instance_id, inst.current_step, "reply_recorded", actor["id"], actor["role"], {"held": True})
+        _crm(conn, inst.clone(context=ctx), "reponse", "Réponse enregistrée. Les relances restantes sont arrêtées.")
+    return view(conn, instance_id)
+
+
 def fire_timers(conn, limit: int = 20) -> int:
     """Mark due timers as fired. Reminders stay held: nothing is sent."""
     n = 0
@@ -936,10 +972,17 @@ def fire_timers(conn, limit: int = 20) -> int:
             (limit,),
         ).fetchall()
         for row in rows:
+            ctx_row = conn.execute("SELECT context FROM workflow_runs WHERE id=%s", (row["instance_id"],)).fetchone()
+            replied = bool((ctx_row["context"] or {}).get("reply_at")) if ctx_row else False
+            note = (
+                "Relance arrêtée : une réponse est déjà enregistrée. Aucun message n'est envoyé."
+                if replied
+                else "Le minuteur est échu. Aucun message n'est envoyé."
+            )
             conn.execute("UPDATE timers SET fired_at=now() WHERE id=%s AND fired_at IS NULL", (row["id"],))
             _event(
                 conn, row["instance_id"], "timer", "timer_fired", None, None,
-                {"timerId": row["id"], "kind": row["kind"], "held": True, "note": "Le minuteur est échu. Aucun message n'est envoyé."},
+                {"timerId": row["id"], "kind": row["kind"], "held": True, "stopped": replied, "note": note},
             )
             n += 1
     return n
@@ -1008,6 +1051,19 @@ def kick_pending(conn, limit: int = 5) -> int:
             n += 1
         except Exception:
             log.exception("kick inquiry %s", row["id"])
+    quotes = conn.execute(
+        """SELECT i.id FROM public_inquiries i
+           WHERE i.kind='quote'
+             AND NOT EXISTS (SELECT 1 FROM workflow_runs f WHERE f.idempotency_key = 'quote:' || i.id)
+           ORDER BY i.created_at LIMIT %s""",
+        (limit,),
+    ).fetchall()
+    for row in quotes:
+        try:
+            start_quote(conn, row["id"])
+            n += 1
+        except Exception:
+            log.exception("kick quote %s", row["id"])
     stuck = conn.execute(
         """SELECT id FROM workflow_runs
            WHERE status='running' AND updated_at < now() - interval '5 seconds'
