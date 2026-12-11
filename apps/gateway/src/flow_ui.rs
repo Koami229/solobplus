@@ -168,7 +168,7 @@ pub async fn suivi_post(
         "answers": answers,
         "idempotencyKey": format!("test:{idem}"),
     })).await;
-    finish_call(&s, &hm, &issued, wants_json(&hm), call, None).await
+    finish_call(&s, &hm, &issued, wants_json(&hm), call, None, false).await
 }
 
 pub async fn inbox_get(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
@@ -236,16 +236,47 @@ pub async fn inbox_decision(
         return Ok(render(&s.cfg, StatusCode::NOT_FOUND, &issued, Some(u), "Approbation — SOLOB", &missing_item(), None));
     }
     let decision = f.get("decision").map(String::as_str).unwrap_or("");
-    if decision != "approve" && decision != "reject" && decision != "save_amount" {
-        return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Approbation — SOLOB",
-            &detail_or_error(&s, &issued.token, &id, Some("Choisissez approuver, refuser, ou enregistrer le montant."), u.role.as_str()).await?, None));
-    }
     let Some(row) = load_instance(&s, &id).await? else {
         return Ok(render(&s.cfg, StatusCode::NOT_FOUND, &issued, Some(u), "Approbation — SOLOB", &missing_item(), None));
     };
     rate_limit::enforce(&s.pool, &format!("flow:decision:{}", u.id), 30, 60_000).await?;
     let reason = f.get("reason").cloned().unwrap_or_default();
     let idem = f.get("idempotency_key").cloned().filter(|s| s.len() <= 80).unwrap_or_else(|| crypto::random_hex(16));
+    if decision == "modify_amount" {
+        if u.role != "finance" {
+            return Ok(render(&s.cfg, StatusCode::FORBIDDEN, &issued, Some(u), "Approbation — SOLOB",
+                &detail_main(&issued.token, &row, Some("Seul le rôle Comptabilité et Finance peut modifier un montant."), u.role.as_str()), None));
+        }
+        let raw = f.get("amount_cents").map(|v| v.trim()).unwrap_or("");
+        if raw.is_empty() {
+            return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Approbation — SOLOB",
+                &detail_main(&issued.token, &row, Some("Indiquez le nouveau montant en cents USD."), u.role.as_str()), None));
+        }
+        let Ok(cents) = raw.parse::<i64>() else {
+            return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Approbation — SOLOB",
+                &detail_main(&issued.token, &row, Some("Le montant est un entier de cents, saisi par une personne."), u.role.as_str()), None));
+        };
+        if cents < 0 {
+            return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Approbation — SOLOB",
+                &detail_main(&issued.token, &row, Some("Le montant est un entier de cents, saisi par une personne."), u.role.as_str()), None));
+        }
+        if reason.trim().is_empty() {
+            return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Approbation — SOLOB",
+                &detail_main(&issued.token, &row, Some("Indiquez le motif de la modification du montant."), u.role.as_str()), None));
+        }
+        let call = call_flow(&s, "/v1/commands", Some(u), json!({
+            "command": "modify_amount",
+            "instanceId": id,
+            "amountCents": cents,
+            "reason": reason.trim(),
+            "idempotencyKey": format!("modify:{id}:{idem}"),
+        })).await;
+        return finish_call(&s, &hm, &issued, wants_json(&hm), call, Some(&id), true).await;
+    }
+    if decision != "approve" && decision != "reject" && decision != "save_amount" {
+        return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Approbation — SOLOB",
+            &detail_or_error(&s, &issued.token, &id, Some("Choisissez approuver, refuser, enregistrer le montant, ou modifier le montant."), u.role.as_str()).await?, None));
+    }
     if row.step == "finance_amount" {
         if u.role != "finance" && !(u.role == "admin" && decision == "save_amount") {
             return Ok(render(&s.cfg, StatusCode::FORBIDDEN, &issued, Some(u), "Approbation — SOLOB",
@@ -267,11 +298,11 @@ pub async fn inbox_decision(
                 "idempotencyKey": format!("amount:{id}:{idem}"),
             })).await;
             if let Err(e) = saved {
-                return finish_call(&s, &hm, &issued, wants_json(&hm), Err(e), Some(&id)).await;
+                return finish_call(&s, &hm, &issued, wants_json(&hm), Err(e), Some(&id), false).await;
             }
         }
         if decision == "save_amount" {
-            return finish_call(&s, &hm, &issued, wants_json(&hm), Ok(json!({"ok": true})), Some(&id)).await;
+            return finish_call(&s, &hm, &issued, wants_json(&hm), Ok(json!({"ok": true})), Some(&id), false).await;
         }
     } else if !REVIEW_ROLES.contains(&u.role.as_str()) || decision == "save_amount" {
         return Ok(render(&s.cfg, StatusCode::FORBIDDEN, &issued, Some(u), "Approbation — SOLOB",
@@ -283,7 +314,7 @@ pub async fn inbox_decision(
         "reason": reason,
         "idempotencyKey": format!("decision:{id}:{idem}"),
     })).await;
-    finish_call(&s, &hm, &issued, wants_json(&hm), call, Some(&id)).await
+    finish_call(&s, &hm, &issued, wants_json(&hm), call, Some(&id), false).await
 }
 
 async fn finish_call(
@@ -293,6 +324,7 @@ async fn finish_call(
     json_mode: bool,
     call: Result<Value, CallError>,
     item_id: Option<&str>,
+    reload: bool,
 ) -> Result<Response, AppError> {
     let user = site::viewer(s, hm).await?;
     match call {
@@ -305,7 +337,7 @@ async fn finish_call(
                 },
             };
             if json_mode {
-                return Ok(json_response(StatusCode::OK, json!({"ok": true, "summary": summary, "status": status_name, "message": summary})));
+                return Ok(json_response(StatusCode::OK, json!({"ok": true, "summary": summary, "status": status_name, "message": summary, "reload": reload})));
             }
             let target = item_id.map(|id| format!("/staffing/approbations/{id}")).unwrap_or_else(|| "/staffing/suivi".into());
             Ok(Redirect::to(&target).into_response())
@@ -469,11 +501,11 @@ fn summary(row: &FlowRow) -> String {
                 "En attente d'une revue. La langue n'est pas vérifiée : une approbation ne peut pas créer d'affectation.".into()
             }
         }
-        "finance_amount" => "En attente de la comptabilité. Le montant en cents USD est saisi par une personne, puis approuvé par le rôle Comptabilité et Finance. Aucun seuil de montant n'est appliqué.".into(),
+        "finance_amount" => "En attente de la comptabilité. Le montant en cents USD est saisi par une personne, puis approuvé par le rôle Comptabilité et Finance. Aucun seuil de montant n'est appliqué. Après approbation, seule la comptabilité peut modifier le montant, avec un motif.".into(),
         "assign_mission" => "L'affectation à la mission est en cours.".into(),
         "done" => {
             let cents = ctx.get("amount_minor").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_else(|| "—".into());
-            format!("Approuvée. Mission interne affectée. Montant approuvé par la comptabilité : {cents} cents USD. Aucun virement n'est lancé.")
+            format!("Approuvée. Mission interne affectée. Montant approuvé par la comptabilité : {cents} cents USD. Aucun virement n'est lancé. La comptabilité peut encore modifier ce montant tant que le paiement est en attente.")
         }
         "rejected" => {
             let reason = ctx.get("decision_reason").and_then(|v| v.as_str()).unwrap_or("");
@@ -693,34 +725,75 @@ fn card(csrf: &str, row: &FlowRow, role: &str) -> String {
     )
 }
 
+fn amount_cents(row: &FlowRow) -> Option<i64> {
+    row.context.get("amount_minor").and_then(|v| v.as_i64())
+}
+
 fn action_form(csrf: &str, row: &FlowRow, role: &str) -> String {
     if row.step == "human_review" && REVIEW_ROLES.contains(&role) {
         return decision_form(csrf, &row.id);
     }
     if row.step == "finance_amount" && role == "finance" {
-        return finance_form(csrf, &row.id, true);
+        return finance_form(csrf, &row.id, true, amount_cents(row));
     }
     if row.step == "finance_amount" && role == "admin" {
-        return finance_form(csrf, &row.id, false);
+        return finance_form(csrf, &row.id, false, amount_cents(row));
+    }
+    if row.step == "done" && role == "finance" {
+        if let Some(cents) = amount_cents(row) {
+            return modify_amount_form(csrf, &row.id, cents);
+        }
     }
     String::new()
 }
 
-fn finance_form(csrf: &str, id: &str, can_approve: bool) -> String {
+fn finance_form(csrf: &str, id: &str, can_approve: bool, current: Option<i64>) -> String {
+    let shown = current.map(|n| format!("<p>Montant actuel : <strong>{n}</strong> cents USD.</p>")).unwrap_or_default();
     let buttons = if can_approve {
-        "<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"approve\">Approuver le montant</button>\
-<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"reject\">Refuser</button>"
+        let modify = if current.is_some() {
+            "<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"modify_amount\">Modifier le montant</button>\
+<p class=\"note\">Modifier un montant déjà saisi demande un motif. Si ce montant était approuvé, l'approbation est annulée et la comptabilité doit le valider à nouveau.</p>"
+        } else {
+            ""
+        };
+        format!(
+            "<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"approve\">Approuver le montant</button>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"reject\">Refuser</button>{modify}"
+        )
     } else {
         "<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"save_amount\">Enregistrer le montant</button>\
-<p class=\"note\">L'enregistrement ne vaut pas approbation. Seul le rôle Comptabilité et Finance approuve un montant. Ce partage de la saisie n'est pas tranché par le propriétaire.</p>"
+<p class=\"note\">L'enregistrement ne vaut pas approbation. Seul le rôle Comptabilité et Finance approuve un montant. Après approbation, seule la comptabilité peut le modifier, avec un motif.</p>".into()
+    };
+    let reason_label = if can_approve {
+        "Motif, obligatoire pour un refus ou une modification"
+    } else {
+        "Motif, obligatoire en cas de refus"
     };
     format!(
         "<form class=\"form\" method=\"post\" action=\"/staffing/approbations/{}/decision\" data-flow>\
 <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
 <input type=\"hidden\" name=\"idempotency_key\" value=\"{}\">\
+{shown}\
 <label>Montant en cents USD, saisi par une personne<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\"></label>\
-<label>Motif, obligatoire en cas de refus<textarea name=\"reason\" maxlength=\"2000\"></textarea></label>\
+<label>{reason_label}<textarea name=\"reason\" maxlength=\"2000\"></textarea></label>\
 {buttons}\
+<p data-flow-result></p></form>",
+        ui::esc(id),
+        ui::esc(csrf),
+        ui::esc(&crypto::random_hex(16))
+    )
+}
+
+fn modify_amount_form(csrf: &str, id: &str, cents: i64) -> String {
+    format!(
+        "<form class=\"form\" method=\"post\" action=\"/staffing/approbations/{}/decision\" data-flow>\
+<input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+<input type=\"hidden\" name=\"idempotency_key\" value=\"{}\">\
+<p>Montant actuel : <strong>{cents}</strong> cents USD.</p>\
+<label>Nouveau montant en cents USD<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\" required></label>\
+<label>Motif de la modification<textarea name=\"reason\" required maxlength=\"2000\"></textarea></label>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"modify_amount\">Modifier le montant</button>\
+<p class=\"note\">La modification annule l'approbation du montant. La comptabilité doit le valider à nouveau. Le paiement lié, s'il est encore en attente, est mis à jour.</p>\
 <p data-flow-result></p></form>",
         ui::esc(id),
         ui::esc(csrf),

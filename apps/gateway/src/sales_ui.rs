@@ -83,6 +83,30 @@ pub async fn item_post(State(s): State<AppState>, hm: HeaderMap, Path(id): Path<
     rate_limit::enforce(&s.pool, &format!("sales:decision:{}", u.id), 30, 60_000).await?;
     let decision = f.get("decision").map(String::as_str).unwrap_or("");
     let idem = crypto::random_hex(8);
+    if decision == "modify_amount" {
+        if u.role != "finance" {
+            return Ok(render(&s.cfg, StatusCode::FORBIDDEN, &issued, Some(u), "Vente — SOLOB", &detail(&issued.token, &row, &u.role, Some("Seul le rôle Comptabilité et Finance peut modifier un montant."))));
+        }
+        let raw = f.get("amount_cents").map(|v| v.trim()).unwrap_or("");
+        let Ok(cents) = raw.parse::<i64>() else {
+            return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Vente — SOLOB", &detail(&issued.token, &row, &u.role, Some("Indiquez le nouveau montant en cents USD."))));
+        };
+        if cents < 0 {
+            return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Vente — SOLOB", &detail(&issued.token, &row, &u.role, Some("Le montant est un entier de cents, saisi par une personne."))));
+        }
+        let reason = f.get("reason").map(|v| v.trim()).unwrap_or("");
+        if reason.is_empty() {
+            return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Vente — SOLOB", &detail(&issued.token, &row, &u.role, Some("Indiquez le motif de la modification du montant."))));
+        }
+        let call = flow_ui::call_flow(&s, "/v1/commands", Some(u), json!({
+            "command": "modify_amount",
+            "instanceId": id,
+            "amountCents": cents,
+            "reason": reason,
+            "idempotencyKey": format!("modify:{id}:{idem}"),
+        })).await;
+        return finish(&s, &issued, u, &id, call).await;
+    }
     if decision == "save_draft" {
         if u.role == "finance" {
             return Ok(render(&s.cfg, StatusCode::FORBIDDEN, &issued, Some(u), "Vente — SOLOB", &detail(&issued.token, &row, &u.role, Some("La comptabilité approuve le montant. Elle ne réécrit pas le brouillon."))));
@@ -248,20 +272,44 @@ fn detail(csrf: &str, row: &Row, role: &str, err: Option<&str>) -> String {
             ui::esc(&row.id), ui::esc(csrf), ui::esc(&row.draft)
         );
     } else if row.step == "finance_amount" && (role == "finance" || role == "admin") {
+        let current = row.context.get("amount_minor").and_then(|v| v.as_i64());
+        let shown = current.map(|n| format!("<p>Montant actuel : <strong>{n}</strong> cents USD.</p>")).unwrap_or_default();
         let buttons = if role == "finance" {
-            "<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"approve\">Approuver le montant</button>\
-<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"reject\">Refuser</button>"
+            let modify = if current.is_some() {
+                "<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"modify_amount\">Modifier le montant</button>\
+<p class=\"note\">Modifier un montant déjà saisi demande un motif. Si ce montant était approuvé, l'approbation est annulée et la comptabilité doit le valider à nouveau.</p>"
+            } else {
+                ""
+            };
+            format!(
+                "<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"approve\">Approuver le montant</button>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"reject\">Refuser</button>{modify}"
+            )
         } else {
             "<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"save_amount\">Enregistrer le montant</button>\
-<p class=\"note\">L'enregistrement ne vaut pas approbation. Seul le rôle Comptabilité et Finance approuve. Ce partage de la saisie n'est pas tranché.</p>"
+<p class=\"note\">L'enregistrement ne vaut pas approbation. Seul le rôle Comptabilité et Finance approuve un montant. Après approbation, seule la comptabilité peut le modifier, avec un motif.</p>".into()
         };
         form = format!(
             "<form class=\"form\" method=\"post\" action=\"/ventes/{}\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+{shown}\
 <label>Montant en cents USD<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\"></label>\
-<label>Motif<textarea name=\"reason\" maxlength=\"2000\"></textarea></label>{buttons}</form>",
+<label>Motif, obligatoire pour un refus ou une modification<textarea name=\"reason\" maxlength=\"2000\"></textarea></label>{buttons}</form>",
             ui::esc(&row.id), ui::esc(csrf)
         );
+    } else if row.step == "await_send" && role == "finance" {
+        if let Some(cents) = row.context.get("amount_minor").and_then(|v| v.as_i64()) {
+            form = format!(
+                "<form class=\"form\" method=\"post\" action=\"/ventes/{}\">\
+<input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+<p>Montant actuel : <strong>{cents}</strong> cents USD.</p>\
+<label>Nouveau montant en cents USD<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\" required></label>\
+<label>Motif de la modification<textarea name=\"reason\" required maxlength=\"2000\"></textarea></label>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"modify_amount\">Modifier le montant</button>\
+<p class=\"note\">La modification annule l'approbation du montant. La comptabilité doit le valider à nouveau. Elle reste possible jusqu'à l'enregistrement de l'envoi.</p></form>",
+                ui::esc(&row.id), ui::esc(csrf)
+            );
+        }
     } else if row.step == "await_send" && role != "finance" {
         form = format!(
             "<form class=\"form\" method=\"post\" action=\"/ventes/{}\">\

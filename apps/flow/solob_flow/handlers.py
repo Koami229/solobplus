@@ -225,6 +225,7 @@ def assign_mission(conn, inst: Instance) -> dict:
         raise FlowError(409, "APPROVER_REQUIRED", "L'approbation n'est pas rattachée à un compte actif.")
     role = approver_row["role"]
     if inst.context.get("task_id"):
+        _sync_pending_mission_amount(conn, inst)
         return {
             "task_id": inst.context["task_id"],
             "project_id": inst.context.get("project_id"),
@@ -353,6 +354,38 @@ def assign_mission(conn, inst: Instance) -> dict:
         "amount_minor": amount,
         "currency": "USD",
     }
+
+
+def _sync_pending_mission_amount(conn, inst: Instance) -> None:
+    """Restamp the approved amount on a mission that already exists. Pending payments only."""
+    task_id = inst.context.get("task_id")
+    amount = inst.context.get("amount_minor")
+    finance_id = inst.context.get("finance_approved_by")
+    if not task_id or amount is None or not finance_id:
+        return
+    amount = int(amount)
+    conn.execute(
+        "UPDATE business_tasks SET amount_minor=%s, currency='USD' WHERE id=%s",
+        (amount, task_id),
+    )
+    conn.execute(
+        """UPDATE compensation_records
+           SET amount_minor=%s, currency='USD', approved_by_user_id=%s, updated_at=now(),
+               audit_note=%s
+           WHERE task_id=%s AND payment_status='PENDING'""",
+        (
+            amount,
+            finance_id,
+            "Montant saisi par une personne et approuvé par Comptabilité et Finance. Aucun virement.",
+            task_id,
+        ),
+    )
+    project_id = inst.context.get("project_id")
+    if project_id:
+        conn.execute(
+            "UPDATE business_projects SET amount_minor=%s, estimated_amount_minor=%s, currency='USD' WHERE id=%s",
+            (amount, amount, project_id),
+        )
 
 
 def notify_rejection(conn, inst: Instance) -> dict:

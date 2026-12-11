@@ -10,7 +10,7 @@ Sources :
 - https://www.vultr.com/products/managed-databases/
 - https://docs.vultr.com/product-overviews
 
-Les décisions plus récentes du propriétaire, lorsqu'elles sont plus précises, l'emportent : pas de seuil de montant, toute somme approuvée par Comptabilité et Finance, dollars d'abord, deux tentatives de test de langue, codes à usage unique sans mot de passe. Python est le langage par défaut pour remplacer Java et C++ ; Rust est utilisé si Python ne tient pas la latence, le débit ou la parité. Qui peut saisir un montant reste ouvert : la comptabilité et un administrateur peuvent saisir, seule la comptabilité approuve.
+Les décisions plus récentes du propriétaire, lorsqu'elles sont plus précises, l'emportent : pas de seuil de montant, toute somme approuvée par Comptabilité et Finance, dollars d'abord, deux tentatives de test de langue, codes à usage unique sans mot de passe. Python est le langage par défaut pour remplacer Java et C++ ; Rust est utilisé si Python ne tient pas la latence, le débit ou la parité. Décision du 11 décembre 2026 : la comptabilité et un administrateur saisissent le montant initial, seule la comptabilité l'approuve, et seule la comptabilité peut ensuite le modifier, avec un motif obligatoire.
 
 ## L'essentiel
 
@@ -34,7 +34,7 @@ L'IA propose, les règles décident, l'humain valide. SOLOB devient la plateform
 | grading-cpp | C++20 | 78 lignes | Bibliothèque de notation | Porter en Python |
 | solob-ai | Python · PyTorch CPU | 2 486 lignes | Corpus langues africaines, tokeniseur, entraînement, évaluation | Garder hors démo |
 | solob-local-rs | Rust · candle | 271 lignes | Serveur d'inférence du modèle SOLOB (petit modèle, réponses marquées expérimentales) | Fournisseur optionnel |
-| db/migrations | SQL PostgreSQL 16 | 11 migrations | 30 tables, RLS par espace, recherche plein texte français, consentements | Garder, ajouter |
+| db/migrations | SQL PostgreSQL 16 | 12 migrations | 30 tables, RLS par espace, recherche plein texte français, consentements, historique des montants | Garder, ajouter |
 | deploy/vultr | Bash · Python | 9 scripts | Sauvegarde chiffrée, restauration testée, release, rollback, watchdog, alertes | Adapter à Vultr |
 | archive/legacy-nextjs | TypeScript | archivé | Ancienne version, encore testée dans la CI | Sortir de la CI |
 
@@ -440,5 +440,5 @@ Les jours du tableau sont un ordre de travail, pas une date de concours. Support
 2. Java et C++ quittent la pile une fois la parité prouvée. Python est le premier choix ; Rust remplace Python si la latence, le débit ou la justesse ne suivent pas.
 3. Un peu de JavaScript auto-hébergé est accepté (boîte d'approbation, suivi). La CSP reste `script-src 'self'`.
 4. Les PR #12 à #17 ne sont pas touchées. Le travail part de `staging/integration-nuit-wave4`.
-5. Il n'y a pas de seuil de montant. Toute somme est approuvée par Comptabilité et Finance. La devise de départ est le dollar. Qui peut saisir le montant n'est pas tranché : la comptabilité et un administrateur saisissent, seule la comptabilité approuve.
+5. Il n'y a pas de seuil de montant. Toute somme est approuvée par Comptabilité et Finance. La devise de départ est le dollar. L'administrateur et la comptabilité peuvent saisir le montant initial. Seule la comptabilité l'approuve. Décision du 11 décembre 2026 : seule la comptabilité peut modifier un montant déjà saisi, avec un motif obligatoire. L'historique (ancien montant, nouveau montant, auteur, motif, horodatage) est conservé, sans écrasement. Si le montant change après une approbation, cette approbation est annulée et la comptabilité doit valider à nouveau. La fenêtre est le parcours Ventes jusqu'à l'enregistrement de l'envoi, et le parcours Staffing y compris après l'affectation tant que les enregistrements de paiement liés sont en attente.
 6. Le domaine `.online` et l'adresse de la VM ne sont pas encore fournis. Les fichiers de déploiement gardent des emplacements vides. Rien n'est déployé.

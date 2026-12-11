@@ -341,11 +341,24 @@ def _decision_step(actor: dict) -> str:
     return "human_review"
 
 
+def _parse_amount(amount_cents) -> int:
+    if isinstance(amount_cents, bool) or not isinstance(amount_cents, int) or amount_cents < 0 or amount_cents > 10**12:
+        raise FlowError(400, "INVALID_AMOUNT", "Le montant doit être un entier de cents, saisi par une personne.")
+    return amount_cents
+
+
+def _amount_purpose(inst: Instance) -> str:
+    if inst.definition_key == STAFFING.key:
+        return "staffing_mission"
+    if inst.definition_key == SALES.key:
+        return "sales_proposal"
+    raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
+
+
 def set_amount(conn, instance_id: str, amount_cents: int, actor: dict) -> dict:
     if not actor or actor.get("role") not in AMOUNT_EDITOR_ROLES or not actor.get("id"):
         raise FlowError(403, "AMOUNT_EDIT_FORBIDDEN", "Seuls la comptabilité et l'administrateur peuvent saisir un montant.")
-    if isinstance(amount_cents, bool) or not isinstance(amount_cents, int) or amount_cents < 0 or amount_cents > 10**12:
-        raise FlowError(400, "INVALID_AMOUNT", "Le montant doit être un entier de cents, saisi par une personne.")
+    amount_cents = _parse_amount(amount_cents)
     row = conn.execute("SELECT role, is_active FROM users WHERE id=%s", (actor["id"],)).fetchone()
     if not row or not row["is_active"] or row["role"] != actor["role"]:
         raise FlowError(403, "AMOUNT_EDIT_FORBIDDEN", "Le compte qui saisit le montant n'a pas le rôle requis.")
@@ -355,6 +368,17 @@ def set_amount(conn, instance_id: str, amount_cents: int, actor: dict) -> dict:
             raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
         if inst.current_step != "finance_amount":
             raise FlowError(409, "NOT_WAITING_FINANCE", "Le montant se saisit quand le dossier attend la comptabilité.")
+        revised = conn.execute(
+            "SELECT 1 FROM flow_amount_revisions WHERE instance_id=%s LIMIT 1",
+            (instance_id,),
+        ).fetchone()
+        if revised:
+            raise FlowError(
+                409,
+                "AMOUNT_LOCKED",
+                "Le montant a déjà été modifié. Seule la comptabilité peut le changer, avec un motif.",
+            )
+        purpose = _amount_purpose(inst)
         ctx = dict(inst.context)
         ctx["amount_minor"] = amount_cents
         ctx["currency"] = "USD"
@@ -372,7 +396,7 @@ def set_amount(conn, instance_id: str, amount_cents: int, actor: dict) -> dict:
             (
                 handlers.new_id("amt"),
                 instance_id,
-                "staffing_mission" if inst.definition_key == STAFFING.key else "sales_proposal",
+                purpose,
                 amount_cents,
                 actor["id"],
             ),
@@ -380,7 +404,181 @@ def set_amount(conn, instance_id: str, amount_cents: int, actor: dict) -> dict:
         _event(conn, instance_id, "finance_amount", "amount_entered", actor["id"], actor["role"], {"currency": "USD", "amountMinor": amount_cents})
         handlers._audit(
             conn, actor["id"], actor["role"], "AMOUNT_ENTERED", "FLOW_INSTANCE", instance_id, "SUCCESS",
-            {"currency": "USD", "amountMinor": amount_cents, "purpose": "staffing_mission"},
+            {"currency": "USD", "amountMinor": amount_cents, "purpose": purpose},
+        )
+    return view(conn, instance_id)
+
+
+def _assert_modify_window(conn, inst: Instance, purpose: str) -> None:
+    if purpose == "sales_proposal":
+        sent = conn.execute(
+            "SELECT sent_at FROM flow_proposals WHERE instance_id=%s",
+            (inst.id,),
+        ).fetchone()
+        if inst.current_step not in ("finance_amount", "await_send") or (sent and sent["sent_at"] is not None):
+            raise FlowError(
+                409,
+                "AMOUNT_WINDOW_CLOSED",
+                "Le montant d'une vente se modifie jusqu'à l'enregistrement de l'envoi.",
+            )
+        return
+    if inst.current_step == "assign_mission":
+        raise FlowError(
+            409,
+            "AMOUNT_WINDOW_CLOSED",
+            "L'affectation est en cours. Le montant se modifie avant l'affectation, ou après, tant que les paiements liés sont en attente.",
+        )
+    if inst.current_step not in ("finance_amount", "done"):
+        raise FlowError(
+            409,
+            "AMOUNT_WINDOW_CLOSED",
+            "Le montant de staffing se modifie pendant l'étape comptable, et après l'affectation tant que les paiements liés sont en attente.",
+        )
+
+
+def modify_amount(conn, instance_id: str, amount_cents: int, reason: str, actor: dict) -> dict:
+    """Finance replaces an amount already entered. The previous value is kept in history."""
+    if not actor or actor.get("role") != FINANCE_ROLE or not actor.get("id"):
+        raise FlowError(403, "AMOUNT_MODIFY_FORBIDDEN", "Seul le rôle Comptabilité et Finance peut modifier un montant.")
+    amount_cents = _parse_amount(amount_cents)
+    reason = (reason or "").strip()
+    if not reason:
+        raise FlowError(400, "REASON_REQUIRED", "Indiquez le motif de la modification du montant.")
+    if len(reason) > 2000:
+        raise FlowError(400, "REASON_TOO_LONG", "Le motif dépasse 2 000 caractères.")
+    row = conn.execute("SELECT role, is_active FROM users WHERE id=%s", (actor["id"],)).fetchone()
+    if not row or not row["is_active"] or row["role"] != FINANCE_ROLE:
+        raise FlowError(403, "AMOUNT_MODIFY_FORBIDDEN", "Seul le rôle Comptabilité et Finance peut modifier un montant.")
+    with conn.transaction():
+        inst = _load(conn, instance_id, lock=True)
+        if inst is None or inst.definition_key not in (STAFFING.key, SALES.key):
+            raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
+        purpose = _amount_purpose(inst)
+        _assert_modify_window(conn, inst, purpose)
+        previous_step = inst.current_step
+        ctx = dict(inst.context)
+        previous = ctx.get("amount_minor")
+        if previous is None:
+            raise FlowError(
+                409,
+                "AMOUNT_NOT_ENTERED",
+                "Aucun montant n'est encore saisi. La saisie initiale reste ouverte à la comptabilité et à l'administrateur.",
+            )
+        previous = int(previous)
+        if previous == amount_cents:
+            raise FlowError(409, "AMOUNT_UNCHANGED", "Ce montant est déjà enregistré. Indiquez un montant différent.")
+        task_id = ctx.get("task_id")
+        if task_id:
+            payments = conn.execute(
+                "SELECT payment_status FROM compensation_records WHERE task_id=%s FOR UPDATE",
+                (task_id,),
+            ).fetchall()
+            if any(item["payment_status"] != "PENDING" for item in payments):
+                raise FlowError(
+                    409,
+                    "AMOUNT_WINDOW_CLOSED",
+                    "Le montant ne se modifie plus : un enregistrement de paiement lié n'est plus en attente.",
+                )
+        approval = conn.execute(
+            "SELECT status FROM human_tasks WHERE instance_id=%s AND step='finance_amount' FOR UPDATE",
+            (instance_id,),
+        ).fetchone()
+        approval_in_force = (
+            previous_step != "finance_amount"
+            or bool(ctx.get("finance_approved_by"))
+            or (approval is not None and approval["status"] == "approved")
+        )
+        ctx["amount_minor"] = amount_cents
+        ctx["currency"] = "USD"
+        if approval_in_force:
+            ctx.pop("finance_approved_by", None)
+            ctx.pop("finance_approved_at", None)
+            inst = inst.clone(status="waiting_human", current_step="finance_amount", context=ctx)
+        else:
+            inst = inst.clone(context=ctx)
+        _save(conn, inst)
+        if approval_in_force:
+            conn.execute(
+                """UPDATE human_tasks
+                   SET status='pending', reason=NULL, decided_by=NULL, decided_at=NULL
+                   WHERE instance_id=%s AND step='finance_amount' AND status='approved'""",
+                (instance_id,),
+            )
+            _open_approval(conn, inst)
+        updated = conn.execute(
+            """UPDATE flow_amounts
+               SET amount_minor=%s, currency='USD', status='pending',
+                   finance_approved_by=NULL, finance_approved_at=NULL
+               WHERE instance_id=%s AND purpose=%s
+               RETURNING id""",
+            (amount_cents, instance_id, purpose),
+        ).fetchone()
+        if not updated:
+            conn.execute(
+                """INSERT INTO flow_amounts
+                   (id, instance_id, purpose, amount_minor, currency, entered_by, entered_at, status)
+                   VALUES (%s,%s,%s,%s,'USD',%s,now(),'pending')""",
+                (handlers.new_id("amt"), instance_id, purpose, amount_cents, actor["id"]),
+            )
+        conn.execute(
+            """INSERT INTO flow_amount_revisions
+               (id, instance_id, purpose, previous_amount_minor, new_amount_minor, currency,
+                reason, actor_id, actor_role, approval_revoked)
+               VALUES (%s,%s,%s,%s,%s,'USD',%s,%s,%s,%s)""",
+            (
+                handlers.new_id("amr"),
+                instance_id,
+                purpose,
+                previous,
+                amount_cents,
+                reason,
+                actor["id"],
+                actor["role"],
+                approval_in_force,
+            ),
+        )
+        if task_id:
+            conn.execute(
+                "UPDATE business_tasks SET amount_minor=%s, currency='USD' WHERE id=%s",
+                (amount_cents, task_id),
+            )
+            note = (
+                "Montant modifié par la comptabilité. L'approbation précédente est annulée. Aucun virement."
+                if approval_in_force
+                else "Montant modifié par la comptabilité. Aucun virement."
+            )
+            conn.execute(
+                """UPDATE compensation_records
+                   SET amount_minor=%s, currency='USD', updated_at=now(),
+                       approved_by_user_id=CASE WHEN %s THEN NULL ELSE approved_by_user_id END,
+                       audit_note=%s
+                   WHERE task_id=%s AND payment_status='PENDING'""",
+                (amount_cents, approval_in_force, note, task_id),
+            )
+            project_id = ctx.get("project_id")
+            if project_id:
+                conn.execute(
+                    """UPDATE business_projects
+                       SET amount_minor=%s, estimated_amount_minor=%s, currency='USD'
+                       WHERE id=%s""",
+                    (amount_cents, amount_cents, project_id),
+                )
+        payload = {
+            "currency": "USD",
+            "previousAmountMinor": previous,
+            "newAmountMinor": amount_cents,
+            "reason": reason,
+            "approvalRevoked": approval_in_force,
+            "purpose": purpose,
+        }
+        _event(conn, instance_id, previous_step, "amount_modified", actor["id"], actor["role"], payload)
+        if inst.current_step != previous_step:
+            _event(
+                conn, instance_id, inst.current_step, "step_entered", actor["id"], actor["role"],
+                {"from": previous_step, "cause": "amount_modified"},
+            )
+        handlers._audit(
+            conn, actor["id"], actor["role"], "AMOUNT_MODIFIED", "FLOW_INSTANCE", instance_id, "SUCCESS", payload,
         )
     return view(conn, instance_id)
 
@@ -609,6 +807,13 @@ def apply_command(conn, *, command: str, instance_id: str | None, access_token: 
             if not instance_id:
                 raise FlowError(400, "INSTANCE_REQUIRED", "Le dossier est requis.")
             body = set_amount(conn, instance_id, amount_cents, actor or {})
+            status = 200
+        elif command == "modify_amount":
+            if not instance_id:
+                raise FlowError(400, "INSTANCE_REQUIRED", "Le dossier est requis.")
+            if amount_cents is None:
+                raise FlowError(400, "INVALID_AMOUNT", "Le montant doit être un entier de cents, saisi par une personne.")
+            body = modify_amount(conn, instance_id, amount_cents, reason or "", actor or {})
             status = 200
         else:
             raise FlowError(400, "UNKNOWN_COMMAND", "Commande inconnue.")
