@@ -1,5 +1,5 @@
 """Pure unit tests (no DB)."""
-import base64, pytest
+import pytest
 from solob_school import grounding, storage, grader
 from solob_school.errors import AppError
 

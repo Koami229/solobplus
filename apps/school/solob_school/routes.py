@@ -2,7 +2,7 @@
 revision + exercise generation (deterministic MOCK_DEMO), exercise submission graded by the C++ engine."""
 from __future__ import annotations
 import base64, binascii, json, math, os, secrets, time
-from typing import Any, Callable, Optional
+from typing import Callable, Optional
 import psycopg
 from fastapi import Depends, FastAPI
 from pydantic import BaseModel, Field

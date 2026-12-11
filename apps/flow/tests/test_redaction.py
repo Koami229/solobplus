@@ -1,5 +1,3 @@
-import os
-
 import pytest
 
 from solob_flow.errors import FlowError

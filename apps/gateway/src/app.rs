@@ -342,6 +342,7 @@ async fn admin_post(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn proxy(
     s: AppState,
     pillar: &'static str,

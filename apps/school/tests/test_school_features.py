@@ -1,9 +1,8 @@
 """PG16 integration tests for documents, files, explanations, revisions, submissions (C++ grader), workspace."""
-import base64, os, secrets
+import base64
 import psycopg, pytest
 from fastapi.testclient import TestClient
 from solob_school.app import create_app
-from solob_school import grader
 from tests.test_school import DB, SECRET, mkuser, h
 
 pytestmark = [pytest.mark.skipif(not DB, reason="TEST_DATABASE_URL unset")]

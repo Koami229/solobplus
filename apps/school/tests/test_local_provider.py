@@ -1,5 +1,5 @@
 """Fournisseur expérimental solob-local: désactivé par défaut, boucle locale uniquement, limites et journaux conservés."""
-import json, os, threading
+import json, threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 from solob_school import local_provider as lp
@@ -40,7 +40,7 @@ def test_generate_contract_and_token_cap(monkeypatch, fake_server):
 from tests.test_school_features import client, q, upload, mkuser, h, DB, pytestmark as _pm  # noqa: E402,F401
 
 @pytest.mark.skipif(not DB, reason="TEST_DATABASE_URL unset")
-def test_school_uses_local_when_enabled(client, monkeypatch, fake_server):
+def test_school_uses_local_when_enabled(client, monkeypatch, fake_server):  # noqa: F811
     monkeypatch.setenv("SOLOB_LOCAL_ENABLED", "1"); monkeypatch.setenv("SOLOB_LOCAL_URL", fake_server)
     a = mkuser(); did = upload(client, a).json()["document"]["id"]
     r = client.post("/explanations", json={"question": "Rôle de la chlorophylle", "documentId": did}, headers=h(a)); assert r.status_code == 200, r.text
@@ -50,7 +50,7 @@ def test_school_uses_local_when_enabled(client, monkeypatch, fake_server):
     assert q("SELECT provider,model,status,is_mock,completion_tokens FROM ai_usage_records WHERE user_id=%s", a) == [("solob-local", "solob-ai-v1-cpu", "SUCCESS", False, 3)]
 
 @pytest.mark.skipif(not DB, reason="TEST_DATABASE_URL unset")
-def test_school_local_failure_fallback_strict_and_rate_limit(client, monkeypatch):
+def test_school_local_failure_fallback_strict_and_rate_limit(client, monkeypatch):  # noqa: F811
     monkeypatch.setenv("SOLOB_LOCAL_ENABLED", "1"); monkeypatch.setenv("SOLOB_LOCAL_URL", "http://127.0.0.1:9/generate")  # port fermé
     monkeypatch.setenv("SOLOB_LOCAL_TIMEOUT_S", "1"); monkeypatch.setenv("AI_MAX_RETRIES", "1"); a = mkuser()
     r = client.post("/explanations", json={"question": "Question test"}, headers=h(a))
