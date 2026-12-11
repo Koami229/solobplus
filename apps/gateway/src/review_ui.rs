@@ -4,7 +4,11 @@
 //! Double relecture en aveugle: un relecteur ne voit jamais les décisions des autres et ne peut relire qu'une fois.
 //! Nécessite db/migrations-ai/005_human_review.sql (opt-in); sans elle les pages répondent 503 « module non activé ».
 use crate::{app::AppState, audit, crypto, error::AppError, http as h, rate_limit, rbac, ui::esc};
-use axum::{extract::{Path, State}, http::{header, HeaderMap, Method, StatusCode}, response::{IntoResponse, Response}};
+use axum::{
+    extract::{Path, State},
+    http::{header, HeaderMap, Method, StatusCode},
+    response::{IntoResponse, Response},
+};
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::collections::HashMap;
@@ -14,49 +18,108 @@ pub const DECISIONS: &[&str] = &["accept", "needs_fix", "reject"];
 const TITLE: &str = "SOLOB AI — Relecture humaine";
 
 fn html(status: u16, body: String) -> Response {
-    (StatusCode::from_u16(status).unwrap_or(StatusCode::OK), [(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        body,
+    )
+        .into_response()
 }
 fn err_page(e: AppError) -> Response {
     html(e.status, crate::ui::page(TITLE, &format!("<div class=\"card\"><h1>{TITLE}</h1><p class=\"err\">{}</p><p><a href=\"/review\">Retour</a></p></div>", esc(&e.message))))
 }
 
 async fn module_enabled(s: &AppState) -> Result<(), AppError> {
-    let ok: bool = sqlx::query_scalar("SELECT to_regclass('public.ai_reviews') IS NOT NULL").fetch_one(&s.pool).await?;
-    if ok { Ok(()) } else { Err(AppError::new(503, "REVIEW_MODULE_DISABLED", "Module de relecture non activé (migration 005 non appliquée).")) }
+    let ok: bool = sqlx::query_scalar("SELECT to_regclass('public.ai_reviews') IS NOT NULL")
+        .fetch_one(&s.pool)
+        .await?;
+    if ok {
+        Ok(())
+    } else {
+        Err(AppError::new(
+            503,
+            "REVIEW_MODULE_DISABLED",
+            "Module de relecture non activé (migration 005 non appliquée).",
+        ))
+    }
 }
 
 /// Session + rôle autorisé. Renvoie aussi l'habilitation (langues) si elle existe et est active.
-async fn session(s: &AppState, hm: &HeaderMap) -> Result<(rbac::AuthUser, String, Option<Vec<String>>), AppError> {
+async fn session(
+    s: &AppState,
+    hm: &HeaderMap,
+) -> Result<(rbac::AuthUser, String, Option<Vec<String>>), AppError> {
     module_enabled(s).await?;
     let tok = h::session_token(hm);
     let u = crate::auth::authenticate(&s.pool, &s.cfg, tok.as_deref()).await?;
     rbac::check_role(u.as_ref(), REVIEW_ROLES, "core", "AI_REVIEW")?;
     let u = u.unwrap();
-    let langs: Option<Vec<String>> = sqlx::query_scalar("SELECT languages FROM ai_reviewer_profiles WHERE user_id=$1 AND is_active")
-        .bind(&u.id).fetch_optional(&s.pool).await?;
+    let langs: Option<Vec<String>> = sqlx::query_scalar(
+        "SELECT languages FROM ai_reviewer_profiles WHERE user_id=$1 AND is_active",
+    )
+    .bind(&u.id)
+    .fetch_optional(&s.pool)
+    .await?;
     Ok((u, tok.unwrap(), langs))
 }
 fn require_profile(l: &Option<Vec<String>>) -> Result<Vec<String>, AppError> {
-    l.clone().ok_or_else(|| AppError::new(403, "REVIEWER_NOT_GRANTED", "Aucune habilitation de relecture IA active pour ce compte."))
+    l.clone().ok_or_else(|| {
+        AppError::new(
+            403,
+            "REVIEWER_NOT_GRANTED",
+            "Aucune habilitation de relecture IA active pour ce compte.",
+        )
+    })
 }
-fn check_csrf(s: &AppState, hm: &HeaderMap, tok: &str, f: &HashMap<String, String>) -> Result<(), AppError> {
+fn check_csrf(
+    s: &AppState,
+    hm: &HeaderMap,
+    tok: &str,
+    f: &HashMap<String, String>,
+) -> Result<(), AppError> {
     let csrf = f.get("csrf").map(String::as_str).unwrap_or("");
     h::enforce_csrf(&Method::POST, hm, Some(csrf))?;
-    if !crypto::verify_csrf_token(&s.cfg.session_secret, tok, csrf) { return Err(AppError::new(403, "CSRF_VALIDATION_FAILED", "Invalid CSRF token.")); }
+    if !crypto::verify_csrf_token(&s.cfg.session_secret, tok, csrf) {
+        return Err(AppError::new(
+            403,
+            "CSRF_VALIDATION_FAILED",
+            "Invalid CSRF token.",
+        ));
+    }
     Ok(())
 }
 fn hidden(s: &AppState, tok: &str) -> String {
-    format!("<input type=\"hidden\" name=\"csrf\" value=\"{}\">", esc(&crypto::derive_csrf_token(&s.cfg.session_secret, tok)))
+    format!(
+        "<input type=\"hidden\" name=\"csrf\" value=\"{}\">",
+        esc(&crypto::derive_csrf_token(&s.cfg.session_secret, tok))
+    )
 }
-fn nl2br(t: &str) -> String { esc(t).replace('\n', "<br>") }
+fn nl2br(t: &str) -> String {
+    esc(t).replace('\n', "<br>")
+}
 
 pub async fn ui_review(State(s): State<AppState>, hm: HeaderMap) -> Response {
-    match render_queue(&s, &hm, None).await { Ok(b) => html(200, b), Err(e) => err_page(e) }
+    match render_queue(&s, &hm, None).await {
+        Ok(b) => html(200, b),
+        Err(e) => err_page(e),
+    }
 }
 
-async fn render_queue(s: &AppState, hm: &HeaderMap, flash: Option<(bool, String)>) -> Result<String, AppError> {
+async fn render_queue(
+    s: &AppState,
+    hm: &HeaderMap,
+    flash: Option<(bool, String)>,
+) -> Result<String, AppError> {
     let (u, tok, langs) = session(s, hm).await?;
-    let mut out = flash.map(|(ok, m)| format!("<div class=\"card {}\" role=\"status\">{}</div>", if ok { "ok" } else { "err" }, esc(&m))).unwrap_or_default();
+    let mut out = flash
+        .map(|(ok, m)| {
+            format!(
+                "<div class=\"card {}\" role=\"status\">{}</div>",
+                if ok { "ok" } else { "err" },
+                esc(&m)
+            )
+        })
+        .unwrap_or_default();
     match &langs {
         None => out += "<div class=\"card\"><p class=\"err\">Votre compte n'a pas d'habilitation de relecture IA active. Demandez-la à un administrateur.</p></div>",
         Some(l) => {
@@ -81,8 +144,13 @@ async fn render_queue(s: &AppState, hm: &HeaderMap, flash: Option<(bool, String)
         let ag = sqlx::query("SELECT kind, language, items_double_relus, kappa FROM ai_review_agreement ORDER BY 1,2").fetch_all(&s.pool).await?;
         out += "<div class=\"card\"><h2>Accord inter-annotateurs (kappa de Cohen)</h2><table><tr><th>Type</th><th>Langue</th><th>Items double-relus</th><th>Kappa</th></tr>";
         for r in &ag {
-            out += &format!("<tr><td>{}</td><td>{}</td><td>{}</td><td>{:.3}</td></tr>", esc(&r.get::<String, _>("kind")), esc(&r.get::<String, _>("language")),
-                r.get::<i32, _>("items_double_relus"), r.get::<Option<f64>, _>("kappa").unwrap_or(f64::NAN));
+            out += &format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{:.3}</td></tr>",
+                esc(&r.get::<String, _>("kind")),
+                esc(&r.get::<String, _>("language")),
+                r.get::<i32, _>("items_double_relus"),
+                r.get::<Option<f64>, _>("kappa").unwrap_or(f64::NAN)
+            );
         }
         out += "</table></div>";
     }
@@ -90,7 +158,11 @@ async fn render_queue(s: &AppState, hm: &HeaderMap, flash: Option<(bool, String)
         esc(&u.full_name), esc(&u.role))))
 }
 
-pub async fn ui_review_item(State(s): State<AppState>, Path(id): Path<String>, hm: HeaderMap) -> Response {
+pub async fn ui_review_item(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    hm: HeaderMap,
+) -> Response {
     let r: Result<String, AppError> = async {
         let (u, tok, langs) = session(&s, &hm).await?;
         let l = require_profile(&langs)?;
@@ -113,11 +185,18 @@ pub async fn ui_review_item(State(s): State<AppState>, Path(id): Path<String>, h
         Ok(crate::ui::page(TITLE, &format!("<div class=\"card\"><h1>Item {}</h1><p>Type : {} · Langue : {} · Source : {}</p><dl>{fields}</dl>{form}<p><a href=\"/review\">Retour à la file</a></p></div>",
             esc(&id), esc(&row.get::<String, _>("kind")), esc(&lang), esc(&row.get::<String, _>("source_ref")))))
     }.await;
-    match r { Ok(b) => html(200, b), Err(e) => err_page(e) }
+    match r {
+        Ok(b) => html(200, b),
+        Err(e) => err_page(e),
+    }
 }
 
-pub async fn ui_review_action(State(s): State<AppState>, Path(action): Path<String>, hm: HeaderMap,
-                              axum::Form(f): axum::Form<HashMap<String, String>>) -> Response {
+pub async fn ui_review_action(
+    State(s): State<AppState>,
+    Path(action): Path<String>,
+    hm: HeaderMap,
+    axum::Form(f): axum::Form<HashMap<String, String>>,
+) -> Response {
     let r: Result<String, AppError> = async {
         if !["submit", "grant"].contains(&action.as_str()) { return Err(AppError::new(404, "UNKNOWN_ACTION", "Action inconnue.")); }
         let (u, tok, langs) = session(&s, &hm).await?;
@@ -163,7 +242,10 @@ pub async fn ui_review_action(State(s): State<AppState>, Path(action): Path<Stri
         };
         render_queue(&s, &hm, Some((true, msg))).await
     }.await;
-    match r { Ok(b) => html(200, b), Err(e) => err_page(e) }
+    match r {
+        Ok(b) => html(200, b),
+        Err(e) => err_page(e),
+    }
 }
 
 #[cfg(test)]
@@ -171,7 +253,9 @@ mod tests {
     use super::*;
     #[test]
     fn roles_and_decisions() {
-        for r in REVIEW_ROLES { assert!(rbac::ALL_ROLES.contains(r)); }
+        for r in REVIEW_ROLES {
+            assert!(rbac::ALL_ROLES.contains(r));
+        }
         assert!(!REVIEW_ROLES.contains(&"student") && !REVIEW_ROLES.contains(&"operator"));
         assert_eq!(DECISIONS, &["accept", "needs_fix", "reject"]);
         assert_eq!(nl2br("<a>\nb"), "&lt;a&gt;<br>b");

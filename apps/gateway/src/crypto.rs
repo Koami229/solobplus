@@ -16,12 +16,18 @@ pub fn random_hex(bytes: usize) -> String {
     hex::encode(b)
 }
 
-pub fn create_id(prefix: &str) -> String { format!("{prefix}_{}", random_hex(10)) }
+pub fn create_id(prefix: &str) -> String {
+    format!("{prefix}_{}", random_hex(10))
+}
 
-pub fn sha256_hex(input: &str) -> String { hex::encode(Sha256::digest(input.as_bytes())) }
+pub fn sha256_hex(input: &str) -> String {
+    hex::encode(Sha256::digest(input.as_bytes()))
+}
 
 fn scrypt_raw(password: &str, salt: &str, n: u64, r: u32, p: u32) -> Option<Vec<u8>> {
-    if !n.is_power_of_two() || n < 2 { return None; }
+    if !n.is_power_of_two() || n < 2 {
+        return None;
+    }
     let log_n = n.trailing_zeros() as u8;
     let params = scrypt::Params::new(log_n, r, p, KEY_LEN).ok()?;
     let mut out = vec![0u8; KEY_LEN];
@@ -34,30 +40,60 @@ fn scrypt_raw(password: &str, salt: &str, n: u64, r: u32, p: u32) -> Option<Vec<
 pub fn hash_password(password: &str) -> String {
     use argon2::password_hash::{PasswordHasher, SaltString};
     let salt = SaltString::encode_b64(&hex::decode(random_hex(16)).expect("hex")).expect("salt");
-    argon2::Argon2::default().hash_password(password.as_bytes(), &salt).expect("argon2").to_string()
+    argon2::Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .expect("argon2")
+        .to_string()
 }
 /// Un hash hérité (scrypt) doit être recalculé en Argon2id à la prochaine connexion réussie.
-pub fn needs_rehash(stored: &str) -> bool { !stored.starts_with("$argon2id$") }
+pub fn needs_rehash(stored: &str) -> bool {
+    !stored.starts_with("$argon2id$")
+}
 
 /// Format hérité scrypt (toujours accepté en vérification).
 pub fn hash_password_scrypt(password: &str) -> String {
     let salt = random_hex(16);
     let d = scrypt_raw(password, &salt, 1u64 << N_LOG2, R, P).expect("scrypt params valid");
-    format!("scrypt${}${}${}${}${}", 1u64 << N_LOG2, R, P, salt, hex::encode(d))
+    format!(
+        "scrypt${}${}${}${}${}",
+        1u64 << N_LOG2,
+        R,
+        P,
+        salt,
+        hex::encode(d)
+    )
 }
 
 pub fn verify_password(password: &str, stored: &str) -> bool {
     if stored.starts_with("$argon2") {
         use argon2::password_hash::{PasswordHash, PasswordVerifier};
-        let Ok(h) = PasswordHash::new(stored) else { return false };
-        return argon2::Argon2::default().verify_password(password.as_bytes(), &h).is_ok();
+        let Ok(h) = PasswordHash::new(stored) else {
+            return false;
+        };
+        return argon2::Argon2::default()
+            .verify_password(password.as_bytes(), &h)
+            .is_ok();
     }
     let parts: Vec<&str> = stored.split('$').collect();
-    if parts.len() != 6 || parts[0] != "scrypt" { return false; }
-    let (Ok(n), Ok(r), Ok(p)) = (parts[1].parse::<u64>(), parts[2].parse::<u32>(), parts[3].parse::<u32>()) else { return false };
-    if n > (1 << 20) { return false; }
-    let Ok(expected) = hex::decode(parts[5]) else { return false };
-    let Some(d) = scrypt_raw(password, parts[4], n, r, p) else { return false };
+    if parts.len() != 6 || parts[0] != "scrypt" {
+        return false;
+    }
+    let (Ok(n), Ok(r), Ok(p)) = (
+        parts[1].parse::<u64>(),
+        parts[2].parse::<u32>(),
+        parts[3].parse::<u32>(),
+    ) else {
+        return false;
+    };
+    if n > (1 << 20) {
+        return false;
+    }
+    let Ok(expected) = hex::decode(parts[5]) else {
+        return false;
+    };
+    let Some(d) = scrypt_raw(password, parts[4], n, r, p) else {
+        return false;
+    };
     d.len() == expected.len() && bool::from(d.ct_eq(&expected))
 }
 
@@ -76,8 +112,12 @@ pub fn generate_session_token(secret: &str) -> (String, String) {
 }
 
 pub fn verify_session_token_format(secret: &str, raw: &str) -> bool {
-    let Some((id, mac)) = raw.split_once('.') else { return false };
-    if id.len() != 64 || mac.len() != 64 || mac.contains('.') { return false; }
+    let Some((id, mac)) = raw.split_once('.') else {
+        return false;
+    };
+    if id.len() != 64 || mac.len() != 64 || mac.contains('.') {
+        return false;
+    }
     let expected = hmac_hex(secret, id);
     bool::from(mac.as_bytes().ct_eq(expected.as_bytes()))
 }
@@ -87,7 +127,9 @@ pub fn derive_csrf_token(secret: &str, raw_session: &str) -> String {
 }
 
 pub fn verify_csrf_token(secret: &str, raw_session: &str, candidate: &str) -> bool {
-    if raw_session.is_empty() || candidate.is_empty() { return false; }
+    if raw_session.is_empty() || candidate.is_empty() {
+        return false;
+    }
     let e = derive_csrf_token(secret, raw_session);
     let c = candidate.trim();
     e.len() == c.len() && bool::from(e.as_bytes().ct_eq(c.as_bytes()))

@@ -3,46 +3,56 @@ version: 1
 start: intake
 steps:
   - key: intake
+    type: action
     kind: system
     handler: sales_intake
     to: qualify
   - key: qualify
+    type: regle
     kind: system
     handler: sales_qualify
     to: draft
   - key: draft
+    type: ia
     kind: system
     handler: sales_draft
     to: proposal_review
   - key: proposal_review
+    type: humain
     kind: human
     transitions:
       - {to: finance_amount, when: proposal_ready}
       - {to: close_lost, when: rejected}
   - key: finance_amount
+    type: humain
     kind: human
     transitions:
       - {to: await_send, when: finance_amount_ready}
       - {to: close_lost, when: rejected}
   - key: await_send
+    type: humain
     kind: human
     transitions:
       - {to: record_send, when: send_requested}
       - {to: close_lost, when: deal_lost}
   - key: record_send
+    type: action
     kind: system
     handler: sales_record_send
     to: await_outcome
   - key: await_outcome
+    type: humain
     kind: human
     transitions:
       - {to: create_project, when: deal_won}
       - {to: close_lost, when: deal_lost}
   - key: create_project
+    type: action
     kind: system
     handler: sales_create_project
     to: won
   - key: close_lost
+    type: action
     kind: system
     handler: sales_close_lost
     to: lost

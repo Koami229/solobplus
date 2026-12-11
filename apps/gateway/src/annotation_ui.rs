@@ -6,9 +6,15 @@
 //! - la livraison n'est possible qu'après validation (STEP_ORDER).
 //! Les preuves de droits et de consentement ne sont visibles que de l'équipe (RLS, migration 011) ;
 //! les annotatrices voient titre, langue et licence via la vue annotation_sources_catalog.
+use crate::launch_ui::{
+    check_post, dbe, err_page, flash, hidden, html, page, rls_tx, session, STAFF, TALENT_ROLES,
+};
 use crate::{app::AppState, audit, crypto, error::AppError, http as h, rate_limit, ui::esc};
-use crate::launch_ui::{check_post, dbe, err_page, flash, hidden, html, page, rls_tx, session, STAFF, TALENT_ROLES};
-use axum::{extract::{Path, State}, http::HeaderMap, response::Response};
+use axum::{
+    extract::{Path, State},
+    http::HeaderMap,
+    response::Response,
+};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::json;
 use sqlx::Row;
@@ -16,39 +22,119 @@ use std::collections::HashMap;
 
 const AT: &str = "SOLOB Business — Annotation audio";
 pub const TASK_STATUSES: &[(&str, &str)] = &[
-    ("open", "Ouverte"), ("to_review", "À relire"), ("validated", "Validée"), ("rejected", "Refusée — à corriger"), ("delivered", "Livrée"),
+    ("open", "Ouverte"),
+    ("to_review", "À relire"),
+    ("validated", "Validée"),
+    ("rejected", "Refusée — à corriger"),
+    ("delivered", "Livrée"),
 ];
-pub fn status_label(s: &str) -> &'static str { TASK_STATUSES.iter().find(|(k, _)| *k == s).map(|(_, l)| *l).unwrap_or("Inconnu") }
+pub fn status_label(s: &str) -> &'static str {
+    TASK_STATUSES
+        .iter()
+        .find(|(k, _)| *k == s)
+        .map(|(_, l)| *l)
+        .unwrap_or("Inconnu")
+}
 
-pub fn validate_source(title: &str, language: &str, license: &str, rights: &str, consent: &str, consent_date: &str, today: NaiveDate) -> Result<NaiveDate, AppError> {
+pub fn validate_source(
+    title: &str,
+    language: &str,
+    license: &str,
+    rights: &str,
+    consent: &str,
+    consent_date: &str,
+    today: NaiveDate,
+) -> Result<NaiveDate, AppError> {
     let len = |v: &str| v.chars().count();
-    if !(3..=200).contains(&len(title)) { return Err(AppError::new(400, "INVALID_TITLE", "Titre : 3 à 200 caractères.")); }
-    if !(2..=40).contains(&len(language)) { return Err(AppError::new(400, "INVALID_LANGUAGE", "Langue requise.")); }
-    if !(2..=80).contains(&len(license)) { return Err(AppError::new(400, "INVALID_LICENSE", "Licence requise.")); }
-    if !(3..=500).contains(&len(rights)) { return Err(AppError::new(400, "RIGHTS_REQUIRED", "Preuve de droits requise (contrat, licence, autorisation).")); }
-    if !(3..=200).contains(&len(consent)) { return Err(AppError::new(400, "CONSENT_REQUIRED", "Référence du consentement du locuteur requise.")); }
-    let d = NaiveDate::parse_from_str(consent_date, "%Y-%m-%d").map_err(|_| AppError::new(400, "CONSENT_REQUIRED", "Date du consentement requise (AAAA-MM-JJ)."))?;
-    if d > today { return Err(AppError::new(400, "CONSENT_REQUIRED", "La date du consentement ne peut pas être future.")); }
+    if !(3..=200).contains(&len(title)) {
+        return Err(AppError::new(
+            400,
+            "INVALID_TITLE",
+            "Titre : 3 à 200 caractères.",
+        ));
+    }
+    if !(2..=40).contains(&len(language)) {
+        return Err(AppError::new(400, "INVALID_LANGUAGE", "Langue requise."));
+    }
+    if !(2..=80).contains(&len(license)) {
+        return Err(AppError::new(400, "INVALID_LICENSE", "Licence requise."));
+    }
+    if !(3..=500).contains(&len(rights)) {
+        return Err(AppError::new(
+            400,
+            "RIGHTS_REQUIRED",
+            "Preuve de droits requise (contrat, licence, autorisation).",
+        ));
+    }
+    if !(3..=200).contains(&len(consent)) {
+        return Err(AppError::new(
+            400,
+            "CONSENT_REQUIRED",
+            "Référence du consentement du locuteur requise.",
+        ));
+    }
+    let d = NaiveDate::parse_from_str(consent_date, "%Y-%m-%d").map_err(|_| {
+        AppError::new(
+            400,
+            "CONSENT_REQUIRED",
+            "Date du consentement requise (AAAA-MM-JJ).",
+        )
+    })?;
+    if d > today {
+        return Err(AppError::new(
+            400,
+            "CONSENT_REQUIRED",
+            "La date du consentement ne peut pas être future.",
+        ));
+    }
     Ok(d)
 }
 pub fn validate_segment(start: &str, end: &str) -> Result<(i32, i32), AppError> {
-    let bad = || AppError::new(400, "INVALID_SEGMENT", "Segment invalide : début ≥ 0, fin > début, 120 s maximum (en millisecondes).");
-    let s: i32 = start.parse().map_err(|_| bad())?; let e: i32 = end.parse().map_err(|_| bad())?;
-    if s < 0 || e <= s || e - s > 120_000 { return Err(bad()); }
+    let bad = || {
+        AppError::new(
+            400,
+            "INVALID_SEGMENT",
+            "Segment invalide : début ≥ 0, fin > début, 120 s maximum (en millisecondes).",
+        )
+    };
+    let s: i32 = start.parse().map_err(|_| bad())?;
+    let e: i32 = end.parse().map_err(|_| bad())?;
+    if s < 0 || e <= s || e - s > 120_000 {
+        return Err(bad());
+    }
     Ok((s, e))
 }
 pub fn validate_annotation(transcription: &str, translation: &str) -> Result<(), AppError> {
     let n = |v: &str| v.trim().chars().count();
     if !(1..=5000).contains(&n(transcription)) || !(1..=5000).contains(&n(translation)) {
-        return Err(AppError::new(400, "STEP_ORDER", "Transcription et traduction en français requises (5000 caractères maximum chacune)."));
+        return Err(AppError::new(
+            400,
+            "STEP_ORDER",
+            "Transcription et traduction en français requises (5000 caractères maximum chacune).",
+        ));
     }
     Ok(())
 }
-fn ms(v: i32) -> String { format!("{}:{:02}.{:01}", v / 60_000, (v / 1000) % 60, (v % 1000) / 100) }
+fn ms(v: i32) -> String {
+    format!(
+        "{}:{:02}.{:01}",
+        v / 60_000,
+        (v / 1000) % 60,
+        (v % 1000) / 100
+    )
+}
 
 async fn enabled(s: &AppState) -> Result<(), AppError> {
     let ok: bool = sqlx::query_scalar("SELECT to_regclass('public.annotation_tasks') IS NOT NULL AND to_regclass('public.annotation_sources_catalog') IS NOT NULL").fetch_one(&s.pool).await?;
-    if ok { Ok(()) } else { Err(AppError::new(503, "ANNOTATION_MODULE_DISABLED", "Module non activé (migrations 010 et 011 non appliquées).")) }
+    if ok {
+        Ok(())
+    } else {
+        Err(AppError::new(
+            503,
+            "ANNOTATION_MODULE_DISABLED",
+            "Module non activé (migrations 010 et 011 non appliquées).",
+        ))
+    }
 }
 
 pub async fn ui_annotation(State(s): State<AppState>, hm: HeaderMap) -> Response {
@@ -56,11 +142,20 @@ pub async fn ui_annotation(State(s): State<AppState>, hm: HeaderMap) -> Response
         let (u, tok) = session(&s, &hm, TALENT_ROLES, "business", "ANNOTATION").await?;
         enabled(&s).await?;
         annotation_page(&s, &u, &tok, None).await
-    }.await;
-    match r { Ok(b) => html(200, b), Err(e) => err_page(AT, "/talent", e) }
+    }
+    .await;
+    match r {
+        Ok(b) => html(200, b),
+        Err(e) => err_page(AT, "/talent", e),
+    }
 }
 
-async fn annotation_page(s: &AppState, u: &crate::rbac::AuthUser, tok: &str, fl: Option<String>) -> Result<String, AppError> {
+async fn annotation_page(
+    s: &AppState,
+    u: &crate::rbac::AuthUser,
+    tok: &str,
+    fl: Option<String>,
+) -> Result<String, AppError> {
     let hid = hidden(s, tok);
     let staff = STAFF.contains(&u.role.as_str());
     let mut out = fl.map(|m| flash(&m)).unwrap_or_default();
@@ -71,23 +166,41 @@ c.title, c.language, c.license FROM annotation_tasks t JOIN annotation_sources_c
         .fetch_all(&mut *tx).await.map_err(dbe)?;
     let sources = if staff {
         sqlx::query("SELECT source_id, title, language, license, rights_proof, speaker_consent_ref, consent_recorded_at FROM annotation_audio_sources ORDER BY created_at DESC LIMIT 100").fetch_all(&mut *tx).await.map_err(dbe)?
-    } else { vec![] };
+    } else {
+        vec![]
+    };
     tx.commit().await?;
-    let (mut open, mut mine, mut review, mut other) = (String::new(), String::new(), String::new(), String::new());
+    let (mut open, mut mine, mut review, mut other) =
+        (String::new(), String::new(), String::new(), String::new());
     for r in rows {
-        let id: String = r.get("task_id"); let st: String = r.get("status");
+        let id: String = r.get("task_id");
+        let st: String = r.get("status");
         let author: Option<String> = r.get("author_id");
         let head = format!("<p><strong>{}</strong> ({}, licence {}) — segment {} → {} · <span class=\"pill\">{}</span></p>",
             esc(r.get("title")), esc(r.get("language")), esc(r.get("license")), ms(r.get("segment_start_ms")), ms(r.get("segment_end_ms")), status_label(&st));
-        let tr: String = r.get::<Option<String>, _>("transcription").unwrap_or_default();
-        let tf: String = r.get::<Option<String>, _>("translation_fr").unwrap_or_default();
+        let tr: String = r
+            .get::<Option<String>, _>("transcription")
+            .unwrap_or_default();
+        let tf: String = r
+            .get::<Option<String>, _>("translation_fr")
+            .unwrap_or_default();
         let comment: String = r.get("review_comment");
-        let idh = format!("<input type=\"hidden\" name=\"task_id\" value=\"{}\">", esc(&id));
+        let idh = format!(
+            "<input type=\"hidden\" name=\"task_id\" value=\"{}\">",
+            esc(&id)
+        );
         let is_mine = author.as_deref() == Some(u.id.as_str());
         if st == "open" && author.is_none() {
             open += &format!("<div class=\"card\">{head}<form method=\"post\" action=\"/annotation/claim\">{hid}{idh}<button type=\"submit\">Prendre cette tâche</button></form></div>");
         } else if is_mine && (st == "open" || st == "rejected") {
-            let c = if comment.is_empty() { String::new() } else { format!("<p class=\"err\">Commentaire du relecteur : {}</p>", esc(&comment)) };
+            let c = if comment.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "<p class=\"err\">Commentaire du relecteur : {}</p>",
+                    esc(&comment)
+                )
+            };
             mine += &format!("<div class=\"card\">{head}{c}<form method=\"post\" action=\"/annotation/submit\">{hid}{idh}\
 <label>Transcription (langue d'origine)<textarea name=\"transcription\" required maxlength=\"5000\">{}</textarea></label>\
 <label>Traduction en français<textarea name=\"translation_fr\" required maxlength=\"5000\">{}</textarea></label>\
@@ -98,20 +211,60 @@ c.title, c.language, c.license FROM annotation_tasks t JOIN annotation_sources_c
 <button type=\"submit\" name=\"decision\" value=\"validated\">Valider</button> <button type=\"submit\" name=\"decision\" value=\"rejected\">Refuser</button></form></div>", esc(&tr), esc(&tf));
         } else {
             let mut x = format!("<div class=\"card\">{head}");
-            if is_mine || staff { x += &format!("<p>Transcription : {}</p><p>Traduction : {}</p>", esc(&tr), esc(&tf)); }
-            if st == "to_review" && is_mine { x += "<p>En attente d'un second relecteur (vous ne pouvez pas relire votre propre tâche).</p>"; }
-            if staff && st == "validated" { x += &format!("<form method=\"post\" action=\"/annotation/deliver\">{hid}{idh}<button type=\"submit\">Livrer au jeu de données</button></form>"); }
-            x += "</div>"; other += &x;
+            if is_mine || staff {
+                x += &format!(
+                    "<p>Transcription : {}</p><p>Traduction : {}</p>",
+                    esc(&tr),
+                    esc(&tf)
+                );
+            }
+            if st == "to_review" && is_mine {
+                x += "<p>En attente d'un second relecteur (vous ne pouvez pas relire votre propre tâche).</p>";
+            }
+            if staff && st == "validated" {
+                x += &format!("<form method=\"post\" action=\"/annotation/deliver\">{hid}{idh}<button type=\"submit\">Livrer au jeu de données</button></form>");
+            }
+            x += "</div>";
+            other += &x;
         }
     }
-    let sec = |t: &str, b: &str, empty: &str| format!("<div class=\"card\"><h2>{t}</h2>{}</div>", if b.is_empty() { format!("<p>{empty}</p>") } else { b.to_string() });
+    let sec = |t: &str, b: &str, empty: &str| {
+        format!(
+            "<div class=\"card\"><h2>{t}</h2>{}</div>",
+            if b.is_empty() {
+                format!("<p>{empty}</p>")
+            } else {
+                b.to_string()
+            }
+        )
+    };
     out += &sec("Mes tâches en cours", &mine, "Aucune tâche en cours.");
     out += &sec("Tâches disponibles", &open, "Aucune tâche disponible.");
-    if staff { out += &sec("À relire (second relecteur)", &review, "Rien à relire."); }
-    out += &sec(if staff { "Autres tâches" } else { "Mes tâches soumises ou livrées" }, &other, "Aucune.");
+    if staff {
+        out += &sec("À relire (second relecteur)", &review, "Rien à relire.");
+    }
+    out += &sec(
+        if staff {
+            "Autres tâches"
+        } else {
+            "Mes tâches soumises ou livrées"
+        },
+        &other,
+        "Aucune.",
+    );
     if staff {
         let today = Utc::now().date_naive().format("%Y-%m-%d");
-        let opts: String = sources.iter().map(|r| format!("<option value=\"{}\">{} ({})</option>", esc(r.get("source_id")), esc(r.get("title")), esc(r.get("language")))).collect();
+        let opts: String = sources
+            .iter()
+            .map(|r| {
+                format!(
+                    "<option value=\"{}\">{} ({})</option>",
+                    esc(r.get("source_id")),
+                    esc(r.get("title")),
+                    esc(r.get("language"))
+                )
+            })
+            .collect();
         out += &format!("<div class=\"card\"><h2>Enregistrer une source audio</h2><form method=\"post\" action=\"/annotation/source\">{hid}\
 <label>Titre<input name=\"title\" required maxlength=\"200\"></label><label>Langue<input name=\"language\" required maxlength=\"40\" placeholder=\"fon\"></label>\
 <label>Licence<input name=\"license\" required maxlength=\"80\" placeholder=\"CC-BY-4.0\"></label>\
@@ -124,7 +277,15 @@ c.title, c.language, c.license FROM annotation_tasks t JOIN annotation_sources_c
             out += "<div class=\"card\"><h2>Sources (équipe uniquement)</h2><table><tr><th>Source</th><th>Licence</th><th>Preuve de droits</th><th>Consentement</th></tr>";
             for r in &sources {
                 let d: DateTime<Utc> = r.get("consent_recorded_at");
-                out += &format!("<tr><td>{} ({})</td><td>{}</td><td>{}</td><td>{} — {}</td></tr>", esc(r.get("title")), esc(r.get("language")), esc(r.get("license")), esc(r.get("rights_proof")), esc(r.get("speaker_consent_ref")), d.format("%d/%m/%Y"));
+                out += &format!(
+                    "<tr><td>{} ({})</td><td>{}</td><td>{}</td><td>{} — {}</td></tr>",
+                    esc(r.get("title")),
+                    esc(r.get("language")),
+                    esc(r.get("license")),
+                    esc(r.get("rights_proof")),
+                    esc(r.get("speaker_consent_ref")),
+                    d.format("%d/%m/%Y")
+                );
             }
             out += "</table></div>";
         }
@@ -133,7 +294,12 @@ c.title, c.language, c.license FROM annotation_tasks t JOIN annotation_sources_c
     Ok(page(AT, &out))
 }
 
-pub async fn ui_annotation_action(State(s): State<AppState>, Path(action): Path<String>, hm: HeaderMap, axum::Form(f): axum::Form<HashMap<String, String>>) -> Response {
+pub async fn ui_annotation_action(
+    State(s): State<AppState>,
+    Path(action): Path<String>,
+    hm: HeaderMap,
+    axum::Form(f): axum::Form<HashMap<String, String>>,
+) -> Response {
     let r: Result<String, AppError> = async {
         if !["source", "task", "claim", "submit", "review", "deliver"].contains(&action.as_str()) { return Err(AppError::new(404, "UNKNOWN_ACTION", "Action inconnue.")); }
         let (u, tok) = session(&s, &hm, TALENT_ROLES, "business", "ANNOTATION").await?;
@@ -197,24 +363,94 @@ WHERE task_id=$1 AND author_id=$2 AND status IN ('open','rejected')").bind(&tid)
         audit::record(&s.pool, actor, "business", ev, "annotation_task", Some(&target), "SUCCESS", Some(&ip), json!({"action": action, "decision": g("decision")})).await;
         annotation_page(&s, &u, &tok, Some(msg)).await
     }.await;
-    match r { Ok(b) => html(200, b), Err(e) => err_page(AT, "/annotation", e) }
+    match r {
+        Ok(b) => html(200, b),
+        Err(e) => err_page(AT, "/annotation", e),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn d(s: &str) -> NaiveDate { NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap() }
-    #[test] fn source_requires_rights_and_consent() {
-        let t = d("2026-11-03");
-        assert!(validate_source("Conte fon", "fon", "CC-BY-4.0", "contrat-01", "consent-7", "2026-10-01", t).is_ok());
-        assert_eq!(validate_source("Conte fon", "fon", "CC-BY-4.0", "", "consent-7", "2026-10-01", t).unwrap_err().code, "RIGHTS_REQUIRED");
-        assert_eq!(validate_source("Conte fon", "fon", "CC-BY-4.0", "contrat-01", "", "2026-10-01", t).unwrap_err().code, "CONSENT_REQUIRED");
-        assert_eq!(validate_source("Conte fon", "fon", "CC-BY-4.0", "contrat-01", "consent-7", "", t).unwrap_err().code, "CONSENT_REQUIRED");
-        assert_eq!(validate_source("Conte fon", "fon", "CC-BY-4.0", "contrat-01", "consent-7", "2026-12-01", t).unwrap_err().code, "CONSENT_REQUIRED");
+    fn d(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
     }
-    #[test] fn segments_and_annotation() {
+    #[test]
+    fn source_requires_rights_and_consent() {
+        let t = d("2026-11-03");
+        assert!(validate_source(
+            "Conte fon",
+            "fon",
+            "CC-BY-4.0",
+            "contrat-01",
+            "consent-7",
+            "2026-10-01",
+            t
+        )
+        .is_ok());
+        assert_eq!(
+            validate_source(
+                "Conte fon",
+                "fon",
+                "CC-BY-4.0",
+                "",
+                "consent-7",
+                "2026-10-01",
+                t
+            )
+            .unwrap_err()
+            .code,
+            "RIGHTS_REQUIRED"
+        );
+        assert_eq!(
+            validate_source(
+                "Conte fon",
+                "fon",
+                "CC-BY-4.0",
+                "contrat-01",
+                "",
+                "2026-10-01",
+                t
+            )
+            .unwrap_err()
+            .code,
+            "CONSENT_REQUIRED"
+        );
+        assert_eq!(
+            validate_source(
+                "Conte fon",
+                "fon",
+                "CC-BY-4.0",
+                "contrat-01",
+                "consent-7",
+                "",
+                t
+            )
+            .unwrap_err()
+            .code,
+            "CONSENT_REQUIRED"
+        );
+        assert_eq!(
+            validate_source(
+                "Conte fon",
+                "fon",
+                "CC-BY-4.0",
+                "contrat-01",
+                "consent-7",
+                "2026-12-01",
+                t
+            )
+            .unwrap_err()
+            .code,
+            "CONSENT_REQUIRED"
+        );
+    }
+    #[test]
+    fn segments_and_annotation() {
         assert_eq!(validate_segment("0", "15000").unwrap(), (0, 15000));
-        for (a, b) in [("-1", "10"), ("10", "10"), ("0", "200000"), ("x", "1")] { assert!(validate_segment(a, b).is_err()); }
+        for (a, b) in [("-1", "10"), ("10", "10"), ("0", "200000"), ("x", "1")] {
+            assert!(validate_segment(a, b).is_err());
+        }
         assert!(validate_annotation("Mi kú dé", "Bonjour").is_ok());
         assert!(validate_annotation("Mi kú dé", " ").is_err());
         assert_eq!(ms(75_300), "1:15.3");

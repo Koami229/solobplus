@@ -1,5 +1,8 @@
 //! Router: Core API, reverse proxy to School (Python) / Business (Java), server-rendered UI.
-use crate::{demo, admin, admin_ui, review_ui, contribute_ui, business_ui, school_ui, site, audit, auth, config::Config, crypto, error::AppError, http as h, rate_limit, rbac, ui};
+use crate::{
+    admin, admin_ui, audit, auth, business_ui, config::Config, contribute_ui, crypto, demo,
+    error::AppError, http as h, rate_limit, rbac, review_ui, school_ui, site, ui,
+};
 use axum::{
     body::{Body, Bytes},
     extract::{Path, Request, State},
@@ -15,7 +18,11 @@ use sqlx::PgPool;
 use std::sync::Arc;
 
 #[derive(Clone)]
-pub struct AppState { pub pool: PgPool, pub cfg: Arc<Config>, pub http: reqwest::Client }
+pub struct AppState {
+    pub pool: PgPool,
+    pub cfg: Arc<Config>,
+    pub http: reqwest::Client,
+}
 
 pub fn router(state: AppState) -> Router {
     let prod = state.cfg.production || state.cfg.https; // HSTS + upgrade-insecure-requests whenever served over HTTPS
@@ -64,7 +71,7 @@ pub fn router(state: AppState) -> Router {
         .route("/staffing/approbations/:id", get(crate::flow_ui::inbox_item))
         .route("/staffing/approbations/:id/decision", post(crate::flow_ui::inbox_decision))
         .route("/ventes", get(crate::sales_ui::pipeline_get).post(crate::sales_ui::pipeline_post))
-        .route("/commande", get(crate::command_ui::page))
+        .route("/commande", get(crate::command_ui::page).post(crate::command_ui::retry_post))
         .route("/ventes/:id", get(crate::sales_ui::item_get).post(crate::sales_ui::item_post))
         .route("/static/flow.js", get(crate::flow_ui::flow_js))
         .route("/contribute", get(contribute_ui::ui_contribute))
@@ -90,14 +97,31 @@ pub fn router(state: AppState) -> Router {
 }
 
 async fn health(State(s): State<AppState>) -> impl IntoResponse {
-    let db = sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&s.pool).await.is_ok();
-    let code = if db { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
-    (code, Json(json!({"ok": db, "service": "solob-core-gateway", "database": if db {"up"} else {"down"}})))
+    let db = sqlx::query_scalar::<_, i32>("SELECT 1")
+        .fetch_one(&s.pool)
+        .await
+        .is_ok();
+    let code = if db {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        code,
+        Json(
+            json!({"ok": db, "service": "solob-core-gateway", "database": if db {"up"} else {"down"}}),
+        ),
+    )
 }
 
-async fn current_user(s: &AppState, hm: &HeaderMap) -> Result<Option<(rbac::AuthUser, String)>, AppError> {
+async fn current_user(
+    s: &AppState,
+    hm: &HeaderMap,
+) -> Result<Option<(rbac::AuthUser, String)>, AppError> {
     let tok = h::session_token(hm);
-    Ok(auth::authenticate(&s.pool, &s.cfg, tok.as_deref()).await?.map(|u| (u, tok.unwrap())))
+    Ok(auth::authenticate(&s.pool, &s.cfg, tok.as_deref())
+        .await?
+        .map(|u| (u, tok.unwrap())))
 }
 
 async fn me(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
@@ -109,14 +133,22 @@ async fn me(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppErr
 
 fn with_session(cfg: &Config, mut res: Response, r: &auth::SessionResult) -> Response {
     let max_age = (r.expires_at - chrono::Utc::now()).num_seconds().max(0);
-    for c in h::session_cookies(cfg, &r.raw_token, &r.csrf_token, max_age) { res.headers_mut().append(header::SET_COOKIE, c); }
+    for c in h::session_cookies(cfg, &r.raw_token, &r.csrf_token, max_age) {
+        res.headers_mut().append(header::SET_COOKIE, c);
+    }
     res
 }
 
-async fn auth_post(State(s): State<AppState>, method: Method, hm: HeaderMap, body: Bytes) -> Result<Response, AppError> {
+async fn auth_post(
+    State(s): State<AppState>,
+    method: Method,
+    hm: HeaderMap,
+    body: Bytes,
+) -> Result<Response, AppError> {
     h::enforce_csrf(&method, &hm, None)?;
     let ip = h::client_key(&s.cfg, &hm);
-    let v: Value = serde_json::from_slice(&body).map_err(|_| AppError::new(400, "INVALID_JSON", "Request body must be valid JSON."))?;
+    let v: Value = serde_json::from_slice(&body)
+        .map_err(|_| AppError::new(400, "INVALID_JSON", "Request body must be valid JSON."))?;
     match v.get("action").and_then(Value::as_str) {
         Some("register") => {
             let inp: auth::RegisterInput = serde_json::from_value(v.clone()).unwrap_or_default();
@@ -133,29 +165,64 @@ async fn auth_post(State(s): State<AppState>, method: Method, hm: HeaderMap, bod
         Some("logout") => {
             let revoked = auth::logout(&s.pool, h::session_token(&hm).as_deref()).await?;
             let mut res = Json(json!({"ok": true, "revoked": revoked})).into_response();
-            for c in h::clear_cookies(&s.cfg) { res.headers_mut().append(header::SET_COOKIE, c); }
+            for c in h::clear_cookies(&s.cfg) {
+                res.headers_mut().append(header::SET_COOKIE, c);
+            }
             Ok(res)
         }
         Some(a @ ("update_privacy" | "export_data")) => {
-            let Some((u, _)) = current_user(&s, &hm).await? else { return Err(AppError::new(401, "UNAUTHENTICATED", "Authentication required.")) };
+            let Some((u, _)) = current_user(&s, &hm).await? else {
+                return Err(AppError::new(
+                    401,
+                    "UNAUTHENTICATED",
+                    "Authentication required.",
+                ));
+            };
             if a == "update_privacy" {
                 let mut r = admin::update_privacy(&s.pool, &u, &v).await?;
                 r["ok"] = json!(true);
                 Ok(Json(r).into_response())
             } else {
-                Ok(Json(json!({"ok": true, "exportPackage": admin::export_data(&s.pool, &u).await?})).into_response())
+                Ok(Json(
+                    json!({"ok": true, "exportPackage": admin::export_data(&s.pool, &u).await?}),
+                )
+                .into_response())
             }
         }
-        other => Err(AppError::new(400, "UNKNOWN_ACTION", &format!("Unknown auth action '{}'.", other.unwrap_or("undefined")))),
+        other => Err(AppError::new(
+            400,
+            "UNKNOWN_ACTION",
+            &format!("Unknown auth action '{}'.", other.unwrap_or("undefined")),
+        )),
     }
 }
 
-async fn guard(s: &AppState, hm: &HeaderMap, allowed: &[&str], pillar: &str, op: &str) -> Result<(rbac::AuthUser, String), AppError> {
+async fn guard(
+    s: &AppState,
+    hm: &HeaderMap,
+    allowed: &[&str],
+    pillar: &str,
+    op: &str,
+) -> Result<(rbac::AuthUser, String), AppError> {
     let cu = current_user(s, hm).await?;
     if let Err(e) = rbac::check_role(cu.as_ref().map(|c| &c.0), allowed, pillar, op) {
         let actor = cu.as_ref().map(|c| (c.0.id.as_str(), c.0.role.as_str()));
-        audit::record(&s.pool, actor, pillar, op, if e.code == "FORBIDDEN_ROLE" {"RBAC_GUARD"} else {"AUTH_GUARD"}, None, "DENIED", None,
-            json!({"reason": e.code, "allowedRoles": allowed})).await;
+        audit::record(
+            &s.pool,
+            actor,
+            pillar,
+            op,
+            if e.code == "FORBIDDEN_ROLE" {
+                "RBAC_GUARD"
+            } else {
+                "AUTH_GUARD"
+            },
+            None,
+            "DENIED",
+            None,
+            json!({"reason": e.code, "allowedRoles": allowed}),
+        )
+        .await;
         return Err(e);
     }
     Ok(cu.unwrap())
@@ -163,8 +230,12 @@ async fn guard(s: &AppState, hm: &HeaderMap, allowed: &[&str], pillar: &str, op:
 
 async fn admin_overview(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
     guard(&s, &hm, &["admin"], "core", "ADMIN_OVERVIEW").await?;
-    let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users").fetch_one(&s.pool).await?;
-    let audits: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_events").fetch_one(&s.pool).await?;
+    let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(&s.pool)
+        .await?;
+    let audits: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_events")
+        .fetch_one(&s.pool)
+        .await?;
     Ok(Json(json!({"ok": true, "users": users, "auditEvents": audits})).into_response())
 }
 
@@ -175,13 +246,19 @@ async fn admin_get(State(s): State<AppState>, hm: HeaderMap) -> Result<Response,
 }
 
 /// POST /api/admin — seed_synthetic | provision_user | toggle_flag (CSRF, 30/min per client, RBAC + audit in admin.rs).
-async fn admin_post(State(s): State<AppState>, method: Method, hm: HeaderMap, body: Bytes) -> Result<Response, AppError> {
+async fn admin_post(
+    State(s): State<AppState>,
+    method: Method,
+    hm: HeaderMap,
+    body: Bytes,
+) -> Result<Response, AppError> {
     h::enforce_csrf(&method, &hm, None)?;
     let ip = h::client_key(&s.cfg, &hm);
     rate_limit::enforce(&s.pool, &format!("api:admin:{ip}"), 30, 60_000).await?;
     let cu = current_user(&s, &hm).await?;
     let u = cu.as_ref().map(|c| &c.0);
-    let v: Value = serde_json::from_slice(&body).map_err(|_| AppError::new(400, "INVALID_JSON", "Request body must be valid JSON."))?;
+    let v: Value = serde_json::from_slice(&body)
+        .map_err(|_| AppError::new(400, "INVALID_JSON", "Request body must be valid JSON."))?;
     match v.get("action").and_then(Value::as_str) {
         Some("seed_synthetic") => { let mut r = admin::seed_synthetic(&s, u).await?; r["ok"] = json!(true); Ok(Json(r).into_response()) }
         Some("provision_user") => Ok((StatusCode::CREATED, Json(json!({"ok": true, "user": admin::provision_user(&s.pool, &s.cfg, u, &v, &ip).await?}))).into_response()),
@@ -194,72 +271,183 @@ async fn admin_post(State(s): State<AppState>, method: Method, hm: HeaderMap, bo
     }
 }
 
-async fn proxy(s: AppState, pillar: &'static str, allowed: &[&str], base: String, path: String, method: Method, hm: HeaderMap, body: Bytes) -> Result<Response, AppError> {
+async fn proxy(
+    s: AppState,
+    pillar: &'static str,
+    allowed: &[&str],
+    base: String,
+    path: String,
+    method: Method,
+    hm: HeaderMap,
+    body: Bytes,
+) -> Result<Response, AppError> {
     h::enforce_csrf(&method, &hm, None)?;
-    let (user, _) = guard(&s, &hm, allowed, pillar, &format!("{}_{}", pillar.to_uppercase(), method)).await?;
+    let (user, _) = guard(
+        &s,
+        &hm,
+        allowed,
+        pillar,
+        &format!("{}_{}", pillar.to_uppercase(), method),
+    )
+    .await?;
     if method != Method::GET {
-        rate_limit::enforce(&s.pool, &format!("{pillar}:mutation:user:{}", user.id), 60, 60_000).await?;
+        rate_limit::enforce(
+            &s.pool,
+            &format!("{pillar}:mutation:user:{}", user.id),
+            60,
+            60_000,
+        )
+        .await?;
     }
-    if path.split('/').any(|seg| seg == ".." || seg.is_empty() && false) { return Err(AppError::new(400, "BAD_PATH", "Invalid path.")); }
+    if path
+        .split('/')
+        .any(|seg| seg == ".." || seg.is_empty() && false)
+    {
+        return Err(AppError::new(400, "BAD_PATH", "Invalid path."));
+    }
     let url = format!("{}/{}", base.trim_end_matches('/'), path);
     let m = reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap();
-    let mut rb = s.http.request(m, &url)
+    let mut rb = s
+        .http
+        .request(m, &url)
         .header("x-solob-service-secret", &s.cfg.service_secret)
-        .header("x-solob-user-id", &user.id).header("x-solob-user-role", &user.role)
-        .header("x-solob-user-email", &user.email).header("content-type", "application/json")
+        .header("x-solob-user-id", &user.id)
+        .header("x-solob-user-role", &user.role)
+        .header("x-solob-user-email", &user.email)
+        .header("content-type", "application/json")
         .timeout(std::time::Duration::from_secs(15));
-    if !body.is_empty() { rb = rb.body(body.to_vec()); }
-    let r = rb.send().await.map_err(|e| { eprintln!("upstream {pillar} error: {e}");
-        AppError::new(502, "UPSTREAM_UNAVAILABLE", &format!("SOLOB {pillar} service is unavailable.")) })?;
+    if !body.is_empty() {
+        rb = rb.body(body.to_vec());
+    }
+    let r = rb.send().await.map_err(|e| {
+        eprintln!("upstream {pillar} error: {e}");
+        AppError::new(
+            502,
+            "UPSTREAM_UNAVAILABLE",
+            &format!("SOLOB {pillar} service is unavailable."),
+        )
+    })?;
     let status = StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let bytes = r.bytes().await.map_err(|_| AppError::new(502, "UPSTREAM_UNAVAILABLE", "Upstream read failed."))?;
-    Ok(Response::builder().status(status).header(header::CONTENT_TYPE, "application/json").body(Body::from(bytes)).unwrap())
+    let bytes = r
+        .bytes()
+        .await
+        .map_err(|_| AppError::new(502, "UPSTREAM_UNAVAILABLE", "Upstream read failed."))?;
+    Ok(Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(bytes))
+        .unwrap())
 }
 
-async fn proxy_school(State(s): State<AppState>, Path(p): Path<String>, m: Method, hm: HeaderMap, b: Bytes) -> Result<Response, AppError> {
+async fn proxy_school(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+    m: Method,
+    hm: HeaderMap,
+    b: Bytes,
+) -> Result<Response, AppError> {
     let base = s.cfg.school_url.clone();
     proxy(s, "school", rbac::SCHOOL_ROLES, base, p, m, hm, b).await
 }
 /// GET /api/files/{id}: any authenticated role; routed by `stored_files.pillar` (business → the business service, otherwise School).
 /// Ownership/visibility is enforced (and denials audited) by the owning service.
-async fn proxy_file(State(s): State<AppState>, Path(id): Path<String>, hm: HeaderMap) -> Result<Response, AppError> {
-    if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+async fn proxy_file(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    hm: HeaderMap,
+) -> Result<Response, AppError> {
+    if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
         return Err(AppError::new(400, "INVALID_FILE_ID", "Invalid file id."));
     }
-    let pillar: Option<String> = sqlx::query_scalar("SELECT pillar FROM stored_files WHERE id = $1").bind(&id).fetch_optional(&s.pool).await?;
-    let base = if pillar.as_deref() == Some("business") { s.cfg.business_url.clone() } else { s.cfg.school_url.clone() };
-    proxy(s, "core", rbac::ALL_ROLES, base, format!("files/{id}"), Method::GET, hm, Bytes::new()).await
+    let pillar: Option<String> =
+        sqlx::query_scalar("SELECT pillar FROM stored_files WHERE id = $1")
+            .bind(&id)
+            .fetch_optional(&s.pool)
+            .await?;
+    let base = if pillar.as_deref() == Some("business") {
+        s.cfg.business_url.clone()
+    } else {
+        s.cfg.school_url.clone()
+    };
+    proxy(
+        s,
+        "core",
+        rbac::ALL_ROLES,
+        base,
+        format!("files/{id}"),
+        Method::GET,
+        hm,
+        Bytes::new(),
+    )
+    .await
 }
-async fn proxy_business(State(s): State<AppState>, Path(p): Path<String>, m: Method, hm: HeaderMap, b: Bytes) -> Result<Response, AppError> {
+async fn proxy_business(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+    m: Method,
+    hm: HeaderMap,
+    b: Bytes,
+) -> Result<Response, AppError> {
     let base = s.cfg.business_url.clone();
     proxy(s, "business", rbac::BUSINESS_ROLES, base, p, m, hm, b).await
 }
 
 // ---------------- server-rendered UI (no JavaScript) ----------------
-fn html(body: String) -> Response { ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response() }
+fn html(body: String) -> Response {
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
+}
 
-async fn ui_login_page() -> Response { html(ui::login(None)) }
+async fn ui_login_page() -> Response {
+    html(ui::login(None))
+}
 
 #[derive(Deserialize)]
-struct LoginForm { email: String, password: String }
-async fn ui_login(State(s): State<AppState>, hm: HeaderMap, Form(f): Form<LoginForm>) -> Result<Response, AppError> {
+struct LoginForm {
+    email: String,
+    password: String,
+}
+async fn ui_login(
+    State(s): State<AppState>,
+    hm: HeaderMap,
+    Form(f): Form<LoginForm>,
+) -> Result<Response, AppError> {
     h::enforce_csrf(&Method::POST, &hm, None)?;
     let ip = h::client_key(&s.cfg, &hm);
     match auth::login(&s.pool, &s.cfg, Some(f.email), Some(f.password), &ip).await {
         Ok(r) => Ok(with_session(&s.cfg, Redirect::to("/").into_response(), &r)),
-        Err(e) if e.status == 401 || e.status == 400 => Ok((StatusCode::UNAUTHORIZED, html(ui::login(Some("Email ou mot de passe invalide.")))).into_response()),
+        Err(e) if e.status == 401 || e.status == 400 => Ok((
+            StatusCode::UNAUTHORIZED,
+            html(ui::login(Some("Email ou mot de passe invalide."))),
+        )
+            .into_response()),
         Err(e) => Err(e),
     }
 }
 #[derive(Deserialize)]
-struct CsrfForm { csrf: String }
-async fn ui_logout(State(s): State<AppState>, hm: HeaderMap, Form(f): Form<CsrfForm>) -> Result<Response, AppError> {
+struct CsrfForm {
+    csrf: String,
+}
+async fn ui_logout(
+    State(s): State<AppState>,
+    hm: HeaderMap,
+    Form(f): Form<CsrfForm>,
+) -> Result<Response, AppError> {
     h::enforce_csrf(&Method::POST, &hm, Some(&f.csrf))?;
     let tok = h::session_token(&hm);
-    if let Some(t) = &tok { if !crypto::verify_csrf_token(&s.cfg.session_secret, t, &f.csrf) {
-        return Err(AppError::new(403, "CSRF_VALIDATION_FAILED", "Invalid CSRF token.")); } }
+    if let Some(t) = &tok {
+        if !crypto::verify_csrf_token(&s.cfg.session_secret, t, &f.csrf) {
+            return Err(AppError::new(
+                403,
+                "CSRF_VALIDATION_FAILED",
+                "Invalid CSRF token.",
+            ));
+        }
+    }
     auth::logout(&s.pool, tok.as_deref()).await?;
     let mut res = Redirect::to("/").into_response();
-    for c in h::clear_cookies(&s.cfg) { res.headers_mut().append(header::SET_COOKIE, c); }
+    for c in h::clear_cookies(&s.cfg) {
+        res.headers_mut().append(header::SET_COOKIE, c);
+    }
     Ok(res)
 }

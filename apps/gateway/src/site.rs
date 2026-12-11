@@ -1074,7 +1074,13 @@ fn privacy_main() -> &'static str {
 </div></article>"
 }
 
-pub(crate) fn document(title: &str, pole: &str, csrf: &str, user: Option<&AuthUser>, main: &str) -> String {
+pub(crate) fn document(
+    title: &str,
+    pole: &str,
+    csrf: &str,
+    user: Option<&AuthUser>,
+    main: &str,
+) -> String {
     let mut nav = String::from("<ul class=\"nav-links\">");
     for (href, label, key) in NAV {
         let cur = if *key == pole {

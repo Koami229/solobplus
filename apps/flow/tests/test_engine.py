@@ -103,6 +103,12 @@ def test_yaml_is_the_only_graph():
     ]
     assert STAFFING.version == 2
     assert SALES.key == "business_sales_quote" and SALES.version == 1
+    assert STAFFING.steps["record_result"].arch_type == "regle"
+    assert STAFFING.steps["finance_amount"].arch_type == "humain"
+    assert STAFFING.steps["await_test"].kind == "wait"
+    assert STAFFING.steps["done"].arch_type is None
+    assert SALES.steps["draft"].arch_type == "ia"
+    assert SALES.steps["qualify"].arch_type == "regle"
 
 
 def test_language_test_states_the_terms_the_grader_looks_for():

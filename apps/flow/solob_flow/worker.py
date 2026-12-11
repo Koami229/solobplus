@@ -1,4 +1,4 @@
-"""Postgres-backed poller. The API also drives steps; this resumes anything left running."""
+"""Postgres-backed poller. The API also drives steps; this resumes work, fires timers, and does not send held mail."""
 from __future__ import annotations
 import logging
 import os

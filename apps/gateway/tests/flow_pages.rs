@@ -1,5 +1,9 @@
 //! Inbox and status pages. Decisions are rendered from Postgres; the engine is not required to read them.
-use axum::{body::Body, http::{Request, StatusCode}, Router};
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+    Router,
+};
 use http_body_util::BodyExt;
 use serde_json::json;
 use solob_gateway::{app, config::Config, crypto, db};
@@ -14,20 +18,32 @@ async fn fresh_db() -> Option<PgPool> {
     };
     let name = format!("solob_flow_{}", crypto::random_hex(4));
     let a = PgPool::connect(&admin).await.unwrap();
-    sqlx::query(&format!("CREATE DATABASE {name}")).execute(&a).await.unwrap();
-    let pool = PgPool::connect(&format!("{}/{}", admin.rsplit_once('/').unwrap().0, name)).await.unwrap();
+    sqlx::query(&format!("CREATE DATABASE {name}"))
+        .execute(&a)
+        .await
+        .unwrap();
+    let pool = PgPool::connect(&format!("{}/{}", admin.rsplit_once('/').unwrap().0, name))
+        .await
+        .unwrap();
     db::migrate(&pool).await.unwrap();
     Some(pool)
 }
 
 fn router(pool: &PgPool) -> Router {
-    app::router(app::AppState { pool: pool.clone(), cfg: Arc::new(Config::test_default()), http: reqwest::Client::new() })
+    app::router(app::AppState {
+        pool: pool.clone(),
+        cfg: Arc::new(Config::test_default()),
+        http: reqwest::Client::new(),
+    })
 }
 
 async fn send(r: &Router, req: Request<Body>) -> (StatusCode, String, Option<String>) {
     let res = r.clone().oneshot(req).await.unwrap();
     let status = res.status();
-    let csp = res.headers().get("content-security-policy").map(|v| v.to_str().unwrap().to_string());
+    let csp = res
+        .headers()
+        .get("content-security-policy")
+        .map(|v| v.to_str().unwrap().to_string());
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     (status, String::from_utf8(bytes.to_vec()).unwrap(), csp)
 }
@@ -36,12 +52,28 @@ async fn reviewer(r: &Router, pool: &PgPool) -> String {
     let (st, body, _) = send(r, Request::post("/api/auth").header("host", "app.test").header("content-type", "application/json")
         .body(Body::from(json!({"action":"register","email":"revue.ui@example.org","password":"Password123!","fullName":"Revue","role":"student"}).to_string())).unwrap()).await;
     assert_eq!(st, StatusCode::CREATED, "{body}");
-    sqlx::query("UPDATE users SET role='reviewer', pillar='business' WHERE email='revue.ui@example.org'").execute(pool).await.unwrap();
+    sqlx::query(
+        "UPDATE users SET role='reviewer', pillar='business' WHERE email='revue.ui@example.org'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
     let res = r.clone().oneshot(Request::post("/api/auth").header("host", "app.test").header("content-type", "application/json")
         .body(Body::from(json!({"action":"login","email":"revue.ui@example.org","password":"Password123!"}).to_string())).unwrap()).await.unwrap();
-    let cookies: Vec<String> = res.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string()).collect();
-    let s = cookies.iter().find_map(|c| c.strip_prefix("solob_session=")).unwrap();
-    let c = cookies.iter().find_map(|c| c.strip_prefix("solob_csrf=")).unwrap();
+    let cookies: Vec<String> = res
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string())
+        .collect();
+    let s = cookies
+        .iter()
+        .find_map(|c| c.strip_prefix("solob_session="))
+        .unwrap();
+    let c = cookies
+        .iter()
+        .find_map(|c| c.strip_prefix("solob_csrf="))
+        .unwrap();
     format!("solob_session={s}; solob_csrf={c}")
 }
 
@@ -65,8 +97,11 @@ async fn thresholds_stay_unset_and_pages_keep_a_strict_csp() {
     let nulls: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM flow_config WHERE value_text IS NULL AND key LIKE 'approval.amount.%'")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(nulls, 6);
-    let currency: String = sqlx::query_scalar("SELECT value_text FROM flow_config WHERE key='amounts.currency'")
-        .fetch_one(&pool).await.unwrap();
+    let currency: String =
+        sqlx::query_scalar("SELECT value_text FROM flow_config WHERE key='amounts.currency'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(currency, "USD");
     sqlx::raw_sql(seed_sql()).execute(&pool).await.unwrap();
     let token = "ab".repeat(20);
@@ -75,17 +110,39 @@ async fn thresholds_stay_unset_and_pages_keep_a_strict_csp() {
         .bind(hash).execute(&pool).await.unwrap();
 
     let r = router(&pool);
-    let (st, js, _) = send(&r, Request::get("/static/flow.js").header("host", "app.test").body(Body::empty()).unwrap()).await;
+    let (st, js, _) = send(
+        &r,
+        Request::get("/static/flow.js")
+            .header("host", "app.test")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert!(js.contains("fetch("));
     assert!(!js.contains("eval("));
 
-    let (st, anon, _) = send(&r, Request::get("/staffing/approbations").header("host", "app.test").body(Body::empty()).unwrap()).await;
+    let (st, anon, _) = send(
+        &r,
+        Request::get("/staffing/approbations")
+            .header("host", "app.test")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     assert!(anon.contains("Connectez-vous"));
 
     let ck = reviewer(&r, &pool).await;
-    let (st, inbox, csp) = send(&r, Request::get("/staffing/approbations").header("host", "app.test").header("cookie", &ck).body(Body::empty()).unwrap()).await;
+    let (st, inbox, csp) = send(
+        &r,
+        Request::get("/staffing/approbations")
+            .header("host", "app.test")
+            .header("cookie", &ck)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{inbox}");
     assert!(inbox.contains("Ama K"));
     assert!(inbox.contains("Approuver"));
@@ -106,30 +163,74 @@ async fn thresholds_stay_unset_and_pages_keep_a_strict_csp() {
     assert_eq!(st, StatusCode::CREATED);
     let res = r.clone().oneshot(Request::post("/api/auth").header("host", "app.test").header("content-type", "application/json")
         .body(Body::from(json!({"action":"login","email":"eleve.ui@example.org","password":"Password123!"}).to_string())).unwrap()).await.unwrap();
-    let cookies: Vec<String> = res.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string()).collect();
-    let student = format!("solob_session={}; solob_csrf={}",
-        cookies.iter().find_map(|c| c.strip_prefix("solob_session=")).unwrap(),
-        cookies.iter().find_map(|c| c.strip_prefix("solob_csrf=")).unwrap());
-    let (st, denied, _) = send(&r, Request::get("/staffing/approbations").header("host", "app.test").header("cookie", &student).body(Body::empty()).unwrap()).await;
+    let cookies: Vec<String> = res
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string())
+        .collect();
+    let student = format!(
+        "solob_session={}; solob_csrf={}",
+        cookies
+            .iter()
+            .find_map(|c| c.strip_prefix("solob_session="))
+            .unwrap(),
+        cookies
+            .iter()
+            .find_map(|c| c.strip_prefix("solob_csrf="))
+            .unwrap()
+    );
+    let (st, denied, _) = send(
+        &r,
+        Request::get("/staffing/approbations")
+            .header("host", "app.test")
+            .header("cookie", &student)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(st, StatusCode::FORBIDDEN, "{denied}");
 
-    let (st, status_page, _) = send(&r, Request::get("/staffing/suivi").header("host", "app.test")
-        .header("cookie", format!("solob_flow_session={token}")).body(Body::empty()).unwrap()).await;
+    let (st, status_page, _) = send(
+        &r,
+        Request::get("/staffing/suivi")
+            .header("host", "app.test")
+            .header("cookie", format!("solob_flow_session={token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{status_page}");
     assert!(status_page.contains("Écrivez une phrase de contrôle."));
     assert!(status_page.contains("src=\"/static/flow.js\""));
     assert_eq!(status_page.matches("<script").count(), 1);
 
-    let (st, bare, _) = send(&r, Request::get("/staffing/suivi").header("host", "app.test").body(Body::empty()).unwrap()).await;
+    let (st, bare, _) = send(
+        &r,
+        Request::get("/staffing/suivi")
+            .header("host", "app.test")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert!(bare.contains("usage unique"));
     assert!(bare.contains("name=\"email\""));
     assert!(!bare.contains("Écrivez une phrase"));
 
     let csrf = ck.split("solob_csrf=").nth(1).unwrap();
-    let (st, body, _) = send(&r, Request::post("/staffing/approbations/flw_ui/decision").header("host", "app.test").header("cookie", &ck)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(Body::from(format!("csrf={csrf}&decision=approve&reason=&idempotency_key=once"))).unwrap()).await;
+    let (st, body, _) = send(
+        &r,
+        Request::post("/staffing/approbations/flw_ui/decision")
+            .header("host", "app.test")
+            .header("cookie", &ck)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(format!(
+                "csrf={csrf}&decision=approve&reason=&idempotency_key=once"
+            )))
+            .unwrap(),
+    )
+    .await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert!(body.contains("démarré"), "{body}");
 }
@@ -138,12 +239,39 @@ async fn login(r: &Router, pool: &PgPool, email: &str, role: &str) -> String {
     let (st, body, _) = send(r, Request::post("/api/auth").header("host", "app.test").header("content-type", "application/json")
         .body(Body::from(json!({"action":"register","email":email,"password":"Password123!","fullName":"Montant","role":"student"}).to_string())).unwrap()).await;
     assert_eq!(st, StatusCode::CREATED, "{body}");
-    sqlx::query("UPDATE users SET role=$1, pillar='core' WHERE email=$2").bind(role).bind(email).execute(pool).await.unwrap();
-    let res = r.clone().oneshot(Request::post("/api/auth").header("host", "app.test").header("content-type", "application/json")
-        .body(Body::from(json!({"action":"login","email":email,"password":"Password123!"}).to_string())).unwrap()).await.unwrap();
-    let cookies: Vec<String> = res.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string()).collect();
-    let s = cookies.iter().find_map(|c| c.strip_prefix("solob_session=")).unwrap();
-    let c = cookies.iter().find_map(|c| c.strip_prefix("solob_csrf=")).unwrap();
+    sqlx::query("UPDATE users SET role=$1, pillar='core' WHERE email=$2")
+        .bind(role)
+        .bind(email)
+        .execute(pool)
+        .await
+        .unwrap();
+    let res = r
+        .clone()
+        .oneshot(
+            Request::post("/api/auth")
+                .header("host", "app.test")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"action":"login","email":email,"password":"Password123!"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cookies: Vec<String> = res
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string())
+        .collect();
+    let s = cookies
+        .iter()
+        .find_map(|c| c.strip_prefix("solob_session="))
+        .unwrap();
+    let c = cookies
+        .iter()
+        .find_map(|c| c.strip_prefix("solob_csrf="))
+        .unwrap();
     format!("solob_session={s}; solob_csrf={c}")
 }
 
@@ -170,33 +298,86 @@ async fn finance_sees_modify_amount_and_admin_does_not() {
     let finance = login(&r, &pool, "finance.ui.modify@example.org", "finance").await;
     let admin = login(&r, &pool, "admin.ui.modify@example.org", "admin").await;
 
-    let (st, inbox, _) = send(&r, Request::get("/staffing/approbations").header("host", "app.test").header("cookie", &finance).body(Body::empty()).unwrap()).await;
+    let (st, inbox, _) = send(
+        &r,
+        Request::get("/staffing/approbations")
+            .header("host", "app.test")
+            .header("cookie", &finance)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{inbox}");
     assert!(inbox.contains("Modifier le montant"), "{inbox}");
     assert!(inbox.contains("Motif de la modification"), "{inbox}");
     assert!(!inbox.contains("pas tranché"), "{inbox}");
-    let (st, admin_inbox, _) = send(&r, Request::get("/staffing/approbations").header("host", "app.test").header("cookie", &admin).body(Body::empty()).unwrap()).await;
+    let (st, admin_inbox, _) = send(
+        &r,
+        Request::get("/staffing/approbations")
+            .header("host", "app.test")
+            .header("cookie", &admin)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{admin_inbox}");
-    assert!(admin_inbox.contains("Enregistrer le montant"), "{admin_inbox}");
-    assert!(!admin_inbox.contains("Modifier le montant"), "{admin_inbox}");
+    assert!(
+        admin_inbox.contains("Enregistrer le montant"),
+        "{admin_inbox}"
+    );
+    assert!(
+        !admin_inbox.contains("Modifier le montant"),
+        "{admin_inbox}"
+    );
     assert!(!admin_inbox.contains("pas tranché"), "{admin_inbox}");
-    assert!(admin_inbox.contains("Après approbation, seule la comptabilité peut le modifier"), "{admin_inbox}");
+    assert!(
+        admin_inbox.contains("Après approbation, seule la comptabilité peut le modifier"),
+        "{admin_inbox}"
+    );
 
-    let (st, sale, _) = send(&r, Request::get("/ventes/flw_sale_wait").header("host", "app.test").header("cookie", &finance).body(Body::empty()).unwrap()).await;
+    let (st, sale, _) = send(
+        &r,
+        Request::get("/ventes/flw_sale_wait")
+            .header("host", "app.test")
+            .header("cookie", &finance)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{sale}");
     assert!(sale.contains("Modifier le montant"), "{sale}");
     assert!(!sale.contains("Marquer comme envoyé"), "{sale}");
     assert!(!sale.contains("pas tranché"), "{sale}");
-    let (st, admin_sale, _) = send(&r, Request::get("/ventes/flw_sale_fin").header("host", "app.test").header("cookie", &admin).body(Body::empty()).unwrap()).await;
+    let (st, admin_sale, _) = send(
+        &r,
+        Request::get("/ventes/flw_sale_fin")
+            .header("host", "app.test")
+            .header("cookie", &admin)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{admin_sale}");
-    assert!(admin_sale.contains("Enregistrer le montant"), "{admin_sale}");
+    assert!(
+        admin_sale.contains("Enregistrer le montant"),
+        "{admin_sale}"
+    );
     assert!(!admin_sale.contains("Modifier le montant"), "{admin_sale}");
     assert!(!admin_sale.contains("pas tranché"), "{admin_sale}");
 
     let csrf = finance.split("solob_csrf=").nth(1).unwrap();
-    let (st, missing_reason, _) = send(&r, Request::post("/staffing/approbations/flw_amt_done/decision").header("host", "app.test").header("cookie", &finance)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(Body::from(format!("csrf={csrf}&decision=modify_amount&amount_cents=1800&reason=&idempotency_key=mod1"))).unwrap()).await;
+    let (st, missing_reason, _) = send(
+        &r,
+        Request::post("/staffing/approbations/flw_amt_done/decision")
+            .header("host", "app.test")
+            .header("cookie", &finance)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(format!(
+                "csrf={csrf}&decision=modify_amount&amount_cents=1800&reason=&idempotency_key=mod1"
+            )))
+            .unwrap(),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{missing_reason}");
     assert!(missing_reason.contains("motif"), "{missing_reason}");
     let admin_csrf = admin.split("solob_csrf=").nth(1).unwrap();
@@ -204,7 +385,10 @@ async fn finance_sees_modify_amount_and_admin_does_not() {
         .header("content-type", "application/x-www-form-urlencoded")
         .body(Body::from(format!("csrf={admin_csrf}&decision=modify_amount&amount_cents=1800&reason=Interdit&idempotency_key=mod2"))).unwrap()).await;
     assert_eq!(st, StatusCode::FORBIDDEN, "{denied}");
-    assert!(denied.contains("Seul le rôle Comptabilité et Finance peut modifier un montant."), "{denied}");
+    assert!(
+        denied.contains("Seul le rôle Comptabilité et Finance peut modifier un montant."),
+        "{denied}"
+    );
     let (st, called, _) = send(&r, Request::post("/ventes/flw_sale_wait").header("host", "app.test").header("cookie", &finance)
         .header("content-type", "application/x-www-form-urlencoded")
         .body(Body::from(format!("csrf={csrf}&decision=modify_amount&amount_cents=2700&reason=Ajustement%20avant%20envoi"))).unwrap()).await;

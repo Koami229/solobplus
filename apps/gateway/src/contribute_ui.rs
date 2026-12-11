@@ -4,14 +4,25 @@
 //! double relecture de la migration 005 (deux relecteurs habilités DISTINCTS, auto-relecture refusée par trigger).
 //! Nécessite db/migrations-ai/005 puis 006 (opt-in); sans elles les pages répondent 503 « module non activé ».
 use crate::{app::AppState, audit, crypto, error::AppError, http as h, rate_limit, rbac, ui::esc};
-use axum::{extract::{Path, State}, http::{header, HeaderMap, Method, StatusCode}, response::{IntoResponse, Response}};
+use axum::{
+    extract::{Path, State},
+    http::{header, HeaderMap, Method, StatusCode},
+    response::{IntoResponse, Response},
+};
 use serde_json::json;
 use sqlx::Row;
 use std::collections::HashMap;
 
 pub const LANGUAGES: &[&str] = &["fon", "yo", "ha", "wo", "ig", "sw", "fr", "en"];
 pub const KINDS: &[&str] = &["text", "translation", "correction"];
-pub const REPORT_REASONS: &[&str] = &["toxic", "plagiarism", "personal_data", "spam", "wrong_language", "other"];
+pub const REPORT_REASONS: &[&str] = &[
+    "toxic",
+    "plagiarism",
+    "personal_data",
+    "spam",
+    "wrong_language",
+    "other",
+];
 pub const CONSENT_VERSION: &str = "contrib-v2";
 /// Version de repli si la migration additive 008 n'est pas appliquée (texte contrib-v1 de 006, jamais modifié).
 pub const CONSENT_VERSION_FALLBACK: &str = "contrib-v1";
@@ -29,7 +40,12 @@ pub const SUBMIT_PER_HOUR: i32 = 10;
 const TITLE: &str = "SOLOB AI — Contribuer";
 
 fn html(status: u16, body: String) -> Response {
-    (StatusCode::from_u16(status).unwrap_or(StatusCode::OK), [(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        body,
+    )
+        .into_response()
 }
 fn err_page(e: AppError) -> Response {
     html(e.status, crate::ui::page(TITLE, &format!("<div class=\"card\"><h1>{TITLE}</h1><p class=\"err\">{}</p><p><a href=\"/contribute\">Retour</a></p></div>", esc(&e.message))))
@@ -37,21 +53,53 @@ fn err_page(e: AppError) -> Response {
 
 /// Filtre de contenu minimal (avant relecture humaine): données personnelles évidentes, liens en masse, caractères de contrôle.
 pub fn content_issue(t: &str) -> Option<&'static str> {
-    if t.chars().any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t') { return Some("Caractères de contrôle interdits."); }
+    if t.chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t')
+    {
+        return Some("Caractères de contrôle interdits.");
+    }
     let words: Vec<&str> = t.split_whitespace().collect();
-    if words.iter().any(|w| { let w = w.trim_matches(|c: char| !c.is_alphanumeric()); w.contains('@') && w.split('@').nth(1).map_or(false, |d| d.contains('.')) }) {
+    if words.iter().any(|w| {
+        let w = w.trim_matches(|c: char| !c.is_alphanumeric());
+        w.contains('@') && w.split('@').nth(1).map_or(false, |d| d.contains('.'))
+    }) {
         return Some("Le texte semble contenir une adresse email (donnée personnelle).");
     }
-    let mut run = 0; let mut max_run = 0;
-    for c in t.chars() { if c.is_ascii_digit() { run += 1; max_run = max_run.max(run) } else if !matches!(c, ' ' | '-' | '.' | '+') { run = 0 } }
-    if max_run >= 8 { return Some("Le texte semble contenir un numéro de téléphone ou d'identification (donnée personnelle)."); }
-    if words.iter().filter(|w| w.contains("http://") || w.contains("https://") || w.starts_with("www.")).count() > 2 { return Some("Trop de liens (spam)."); }
+    let mut run = 0;
+    let mut max_run = 0;
+    for c in t.chars() {
+        if c.is_ascii_digit() {
+            run += 1;
+            max_run = max_run.max(run)
+        } else if !matches!(c, ' ' | '-' | '.' | '+') {
+            run = 0
+        }
+    }
+    if max_run >= 8 {
+        return Some("Le texte semble contenir un numéro de téléphone ou d'identification (donnée personnelle).");
+    }
+    if words
+        .iter()
+        .filter(|w| w.contains("http://") || w.contains("https://") || w.starts_with("www."))
+        .count()
+        > 2
+    {
+        return Some("Trop de liens (spam).");
+    }
     None
 }
 
 async fn module_enabled(s: &AppState) -> Result<(), AppError> {
     let ok: bool = sqlx::query_scalar("SELECT to_regclass('public.contributions') IS NOT NULL AND to_regclass('public.ai_reviews') IS NOT NULL").fetch_one(&s.pool).await?;
-    if ok { Ok(()) } else { Err(AppError::new(503, "CONTRIB_MODULE_DISABLED", "Module de contributions non activé (migrations 005/006 non appliquées).")) }
+    if ok {
+        Ok(())
+    } else {
+        Err(AppError::new(
+            503,
+            "CONTRIB_MODULE_DISABLED",
+            "Module de contributions non activé (migrations 005/006 non appliquées).",
+        ))
+    }
 }
 async fn session(s: &AppState, hm: &HeaderMap) -> Result<(rbac::AuthUser, String), AppError> {
     module_enabled(s).await?;
@@ -61,20 +109,37 @@ async fn session(s: &AppState, hm: &HeaderMap) -> Result<(rbac::AuthUser, String
     Ok((u.unwrap(), tok.unwrap()))
 }
 fn hidden(s: &AppState, tok: &str) -> String {
-    format!("<input type=\"hidden\" name=\"csrf\" value=\"{}\">", esc(&crypto::derive_csrf_token(&s.cfg.session_secret, tok)))
+    format!(
+        "<input type=\"hidden\" name=\"csrf\" value=\"{}\">",
+        esc(&crypto::derive_csrf_token(&s.cfg.session_secret, tok))
+    )
 }
-fn opts(list: &[&str]) -> String { list.iter().map(|x| format!("<option value=\"{0}\">{0}</option>", esc(x))).collect() }
+fn opts(list: &[&str]) -> String {
+    list.iter()
+        .map(|x| format!("<option value=\"{0}\">{0}</option>", esc(x)))
+        .collect()
+}
 
 pub async fn ui_contribute(State(s): State<AppState>, hm: HeaderMap) -> Response {
-    match render(&s, &hm, None).await { Ok(b) => html(200, b), Err(e) => err_page(e) }
+    match render(&s, &hm, None).await {
+        Ok(b) => html(200, b),
+        Err(e) => err_page(e),
+    }
 }
 
 async fn render(s: &AppState, hm: &HeaderMap, flash: Option<String>) -> Result<String, AppError> {
     let (u, tok) = session(s, hm).await?;
     let hid = hidden(s, &tok);
     let (cv, consent) = current_consent(&s.pool).await?;
-    let points: i32 = sqlx::query_scalar("SELECT COALESCE((SELECT points FROM contributor_reputation WHERE user_id=$1),0)").bind(&u.id).fetch_one(&s.pool).await?;
-    let mut out = flash.map(|m| format!("<div class=\"card ok\" role=\"status\">{}</div>", esc(&m))).unwrap_or_default();
+    let points: i32 = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT points FROM contributor_reputation WHERE user_id=$1),0)",
+    )
+    .bind(&u.id)
+    .fetch_one(&s.pool)
+    .await?;
+    let mut out = flash
+        .map(|m| format!("<div class=\"card ok\" role=\"status\">{}</div>", esc(&m)))
+        .unwrap_or_default();
     out += &format!("<div class=\"card\"><h2>Proposer un texte, une traduction ou une correction</h2>\
 <form method=\"post\" action=\"/contribute/submit\">{hid}\
 <label>Type<select name=\"kind\">{}</select></label><label>Langue<select name=\"language\">{}</select></label>\
@@ -90,12 +155,23 @@ async fn render(s: &AppState, hm: &HeaderMap, flash: Option<String>) -> Result<S
                             FROM contributions WHERE contributor_id=$1 ORDER BY created_at DESC LIMIT 50").bind(&u.id).fetch_all(&s.pool).await?;
     out += &format!("<div class=\"card\"><h2>Mes contributions</h2><p>Réputation : {points} points.</p><table><tr><th>Id</th><th>Type</th><th>Langue</th><th>Statut</th><th>Extrait</th><th></th></tr>");
     for r in &rows {
-        let id: String = r.get("contribution_id"); let st: String = r.get("status");
+        let id: String = r.get("contribution_id");
+        let st: String = r.get("status");
         let wd = if (st == "pending" || st == "approved") && !r.get::<bool, _>("trained") {
             format!("<form method=\"post\" action=\"/contribute/withdraw\">{hid}<input type=\"hidden\" name=\"contribution_id\" value=\"{}\"><button>Retirer</button></form>", esc(&id))
-        } else if r.get::<bool, _>("trained") { "Déjà utilisée pour un entraînement : ne peut plus être retirée des modèles déjà entraînés.".to_string() } else { String::new() };
-        out += &format!("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{wd}</td></tr>", esc(&id), esc(&r.get::<String, _>("kind")),
-            esc(&r.get::<String, _>("language")), esc(&st), esc(&r.get::<String, _>("excerpt")));
+        } else if r.get::<bool, _>("trained") {
+            "Déjà utilisée pour un entraînement : ne peut plus être retirée des modèles déjà entraînés.".to_string()
+        } else {
+            String::new()
+        };
+        out += &format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{wd}</td></tr>",
+            esc(&id),
+            esc(&r.get::<String, _>("kind")),
+            esc(&r.get::<String, _>("language")),
+            esc(&st),
+            esc(&r.get::<String, _>("excerpt"))
+        );
     }
     out += "</table></div>";
     out += &format!("<div class=\"card\"><h2>Signaler une contribution</h2><form method=\"post\" action=\"/contribute/report\">{hid}\
@@ -116,8 +192,12 @@ async fn render(s: &AppState, hm: &HeaderMap, flash: Option<String>) -> Result<S
         esc(&u.full_name), esc(&u.role))))
 }
 
-pub async fn ui_contribute_action(State(s): State<AppState>, Path(action): Path<String>, hm: HeaderMap,
-                                  axum::Form(f): axum::Form<HashMap<String, String>>) -> Response {
+pub async fn ui_contribute_action(
+    State(s): State<AppState>,
+    Path(action): Path<String>,
+    hm: HeaderMap,
+    axum::Form(f): axum::Form<HashMap<String, String>>,
+) -> Response {
     let r: Result<String, AppError> = async {
         if !["submit", "withdraw", "report", "resolve"].contains(&action.as_str()) { return Err(AppError::new(404, "UNKNOWN_ACTION", "Action inconnue.")); }
         let (u, tok) = session(&s, &hm).await?;
@@ -233,7 +313,10 @@ pub async fn ui_contribute_action(State(s): State<AppState>, Path(action): Path<
         };
         render(&s, &hm, Some(msg)).await
     }.await;
-    match r { Ok(b) => html(200, b), Err(e) => err_page(e) }
+    match r {
+        Ok(b) => html(200, b),
+        Err(e) => err_page(e),
+    }
 }
 
 #[cfg(test)]
