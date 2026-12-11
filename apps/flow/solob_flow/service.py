@@ -221,6 +221,8 @@ def _open_approval(conn, inst: Instance) -> None:
            ON CONFLICT (instance_id, step) DO NOTHING""",
         (handlers.new_id("apr"), inst.id, inst.current_step, requester_id(inst)),
     )
+    from .notify import pending
+    pending(conn, inst)
 
 
 def drive(conn, instance_id: str) -> dict:
@@ -264,6 +266,8 @@ def drive(conn, instance_id: str) -> dict:
                 if dead:
                     conn.execute("UPDATE workflow_runs SET status='failed', updated_at=now() WHERE id=%s", (instance_id,))
                     _event(conn, instance_id, step_key, "step_failed", None, None, {"code": code})
+                    from .notify import step_dead
+                    step_dead(conn)
             if isinstance(e, FlowError):
                 raise
             log.exception("flow step failed")
@@ -732,6 +736,8 @@ def modify_amount(conn, instance_id: str, amount_cents: int, reason: str, actor:
             conn, actor["id"], actor["role"], "AMOUNT_MODIFIED", "FLOW_INSTANCE", instance_id, "SUCCESS", payload,
             before=amount_before, after=amount_after,
         )
+        from .notify import amount_modified
+        amount_modified(conn)
     return view(conn, instance_id)
 
 
@@ -947,6 +953,8 @@ def decide_human(conn, instance_id: str, decision: str, reason: str, actor: dict
                 if target == "interview" and decision == "approve":
                     extra["interview_slot"] = (reason or "").strip()
                     extra["interview_reminder"] = "non_planifie"
+                    from .notify import interview as notify_interview
+                    notify_interview(conn)
                 if target == "onboarding" and decision == "approve":
                     for key in ("checklist_contract", "checklist_consent", "checklist_payment"):
                         extra[key] = bool((flags or {}).get(key) is True)
@@ -1263,6 +1271,9 @@ def fire_timers(conn, limit: int = 20) -> int:
                 else "Le minuteur est échu. Aucun message n'est envoyé."
             )
             conn.execute("UPDATE timers SET fired_at=now() WHERE id=%s AND fired_at IS NULL", (row["id"],))
+            if not replied:
+                from .notify import timer as notify_timer
+                notify_timer(conn, row["kind"])
             _event(
                 conn, row["instance_id"], "timer", "timer_fired", None, None,
                 {"timerId": row["id"], "kind": row["kind"], "held": True, "stopped": replied, "note": note},

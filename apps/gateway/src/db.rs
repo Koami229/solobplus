@@ -75,6 +75,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "025_org_isolation.sql",
         include_str!("../../../db/migrations/025_org_isolation.sql"),
     ),
+    (
+        "026_notifications.sql",
+        include_str!("../../../db/migrations/026_notifications.sql"),
+    ),
 ];
 
 async fn migrator(conn: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
