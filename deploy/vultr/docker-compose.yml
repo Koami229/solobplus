@@ -1,0 +1,160 @@
+# Production stack for one Vultr VM. Not started by CI.
+# Secrets and the domain come from an untracked env file. Nothing here is a real host or key.
+# Grading: the C++ binary is in the flow image (GRADER_BIN) and can also be built as the grading image.
+x-common: &common
+  restart: unless-stopped
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  networks: [internal]
+x-db-url: &db_url postgres://solob:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/solob
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: solob
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: solob
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U solob"], interval: 5s, retries: 20}
+    networks: [internal]
+    restart: unless-stopped
+
+  migrate:
+    <<: *common
+    restart: "no"
+    image: solob-plus/gateway:${SOLOB_IMAGE_TAG:-local}
+    build: {context: ../.., dockerfile: apps/gateway/Dockerfile}
+    command: ["migrate"]
+    environment:
+      APP_ENV: production
+      DATABASE_URL: *db_url
+      SESSION_SECRET: ${SESSION_SECRET:?set in .env}
+      SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
+    healthcheck: {disable: true}
+    depends_on: {postgres: {condition: service_healthy}}
+
+  gateway:
+    <<: *common
+    image: solob-plus/gateway:${SOLOB_IMAGE_TAG:-local}
+    build: {context: ../.., dockerfile: apps/gateway/Dockerfile}
+    environment:
+      APP_ENV: production
+      PUBLIC_HTTPS: "true"
+      DATABASE_URL: *db_url
+      SESSION_SECRET: ${SESSION_SECRET:?set in .env}
+      SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
+      SCHOOL_SERVICE_URL: http://school:8101
+      BUSINESS_SERVICE_URL: http://business:8102
+      FLOW_SERVICE_URL: http://flow:8103
+      BIND_ADDR: 0.0.0.0:8100
+      PAYMENT_PROVIDER: disabled
+      PUBLIC_ORIGIN: https://${SOLOB_DOMAIN:?set in .env}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      school: {condition: service_healthy}
+      business: {condition: service_healthy}
+      flow: {condition: service_healthy}
+
+  school:
+    <<: *common
+    image: solob-plus/school:${SOLOB_IMAGE_TAG:-local}
+    build: {context: ../../apps, dockerfile: school/Dockerfile}
+    environment:
+      APP_ENV: production
+      DATABASE_URL: *db_url
+      SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
+      SOLOB_LOCAL_ENABLED: "0"
+    volumes: [storage:/data/storage]
+    tmpfs: [/tmp]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+
+  business:
+    <<: *common
+    image: solob-plus/business:${SOLOB_IMAGE_TAG:-local}
+    build: {context: ../../apps, dockerfile: business-python/Dockerfile}
+    environment:
+      APP_ENV: production
+      DATABASE_URL: *db_url
+      SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
+      PAYMENT_PROVIDER: disabled
+    volumes: [storage:/data/storage]
+    tmpfs: [/tmp]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+
+  flow:
+    <<: *common
+    image: solob-plus/flow:${SOLOB_IMAGE_TAG:-local}
+    build: {context: ../.., dockerfile: apps/flow/Dockerfile}
+    environment:
+      APP_ENV: production
+      DATABASE_URL: *db_url
+      SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
+      FLOW_WORKER: "0"
+      GRADER_BIN: /grading/build/solob-grade
+      MAIL_TRANSPORT: ${MAIL_TRANSPORT:-simulate}
+      MAIL_FROM: ${MAIL_FROM:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+    tmpfs: [/tmp]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+
+  flow-worker:
+    <<: *common
+    image: solob-plus/flow:${SOLOB_IMAGE_TAG:-local}
+    command: ["python", "-m", "solob_flow.worker"]
+    healthcheck: {disable: true}
+    environment:
+      APP_ENV: production
+      DATABASE_URL: *db_url
+      SERVICE_SECRET: ${SERVICE_SECRET:?set in .env}
+      FLOW_WORKER: "1"
+      GRADER_BIN: /grading/build/solob-grade
+      MAIL_TRANSPORT: ${MAIL_TRANSPORT:-simulate}
+      MAIL_FROM: ${MAIL_FROM:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+    tmpfs: [/tmp]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+
+  grading:
+    image: solob-plus/grading:${SOLOB_IMAGE_TAG:-local}
+    build: {context: ../.., dockerfile: apps/grading/Dockerfile}
+    read_only: true
+    user: "10001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [internal]
+    restart: "no"
+    profiles: ["manual"]
+    stdin_open: true
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      SOLOB_DOMAIN: ${SOLOB_DOMAIN:?set in .env}
+      SOLOB_ACME_EMAIL: ${SOLOB_ACME_EMAIL:?set in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [internal]
+    depends_on: {gateway: {condition: service_started}}
+
+networks:
+  internal: {}
+
+volumes:
+  pgdata: {}
+  storage: {}
+  caddy_data: {}
+  caddy_config: {}

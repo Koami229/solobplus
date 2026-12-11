@@ -202,6 +202,13 @@ jobs:
           assert r and r['model'].startswith('solob-local:') and r['completion_tokens']>=0"
           cat "$RUNNER_TEMP/sl.log"; ! grep -q 'Bonjour' "$RUNNER_TEMP/sl.log"
 
+  vultr-files:
+    name: Vultr files (no server)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash deploy/vultr/self-check.sh
+
   python-lint:
     name: ruff and workflow YAML
     runs-on: ubuntu-latest
