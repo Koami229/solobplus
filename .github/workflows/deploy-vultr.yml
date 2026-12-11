@@ -58,12 +58,12 @@ jobs:
             "${VULTR_SSH_USER}@${VULTR_SSH_HOST}" \
             'set -euo pipefail
              cd /opt/solob
-             release=$(./deploy/vultr/release.sh)
+             release=$(./deploy/vultr/release-compose.sh)
              set +e
              if [ -f apps/.env ]; then set -a; . apps/.env; set +a; fi
              python3 apps/scripts/smoke_e2e.py
              code=$?
              if [ "$code" != 0 ]; then
-               ./deploy/vultr/rollback.sh "$release" || true
+               ./deploy/vultr/rollback-compose.sh "$release" || true
                exit "$code"
              fi'
