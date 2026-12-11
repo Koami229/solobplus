@@ -88,8 +88,10 @@ pub async fn pipeline_post(
     let id = crypto::create_id("inq");
     let org = f.get("organization").cloned().unwrap_or_default();
     let languages = f.get("languages").cloned().unwrap_or_default();
-    sqlx::query("INSERT INTO public_inquiries (id, kind, service, full_name, email, organization, availability, skills, languages, message) VALUES ($1,'quote',$2,$3,$4,$5,'', '', $6, $7)")
-        .bind(&id).bind(category).bind(name).bind(&email).bind(&org).bind(&languages).bind(message)
+    let country = f.get("country").cloned().unwrap_or_default();
+    let volume = f.get("volume").cloned().unwrap_or_default();
+    sqlx::query("INSERT INTO public_inquiries (id, kind, service, full_name, email, organization, availability, skills, languages, message, origin, country, volume_text) VALUES ($1,'quote',$2,$3,$4,$5,'', '', $6, $7, 'closer', $8, $9)")
+        .bind(&id).bind(category).bind(name).bind(&email).bind(&org).bind(&languages).bind(message).bind(&country).bind(&volume)
         .execute(&s.pool).await?;
     flow_ui::after_quote(&s, &id).await;
     Ok(Redirect::to("/ventes").into_response())
@@ -335,6 +337,36 @@ pub async fn item_post(
             ));
         }
     }
+    if decision == "record_reply" {
+        if u.role == "finance" {
+            return Ok(render(
+                &s.cfg,
+                StatusCode::FORBIDDEN,
+                &issued,
+                Some(u),
+                "Vente — SOLOB",
+                &detail(
+                    &issued.token,
+                    &row,
+                    &u.role,
+                    Some("La comptabilité n'enregistre pas la réponse du prospect."),
+                ),
+            ));
+        }
+        let call = flow_ui::call_flow(
+            &s,
+            "/v1/commands",
+            Some(u),
+            json!({
+                "command": "record_reply",
+                "instanceId": id,
+                "reason": f.get("reason").cloned().unwrap_or_default(),
+                "idempotencyKey": format!("reply:{id}:{idem}"),
+            }),
+        )
+        .await;
+        return finish(&s, &issued, u, &id, call).await;
+    }
     if !matches!(decision, "approve" | "reject" | "send" | "won" | "lost") {
         return Ok(render(
             &s.cfg,
@@ -472,13 +504,16 @@ fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
         "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Ventes</p><h1>Demandes</h1>{err}\
 <p class=\"lede\">L'écriture propose. Une personne approuve le brouillon. La comptabilité approuve le montant en cents USD. L'envoi est un clic séparé. Aucun seuil de montant.</p>\
 <ul>{items}</ul>\
-<h2>Saisie manuelle</h2>\
+<h2>Saisie SOLOB+ Closer</h2>\
+<p class=\"note\">Un prospect saisi ici ouvre le même parcours qu'une demande de contact. Aucun client n'est inventé.</p>\
 <form class=\"form\" method=\"post\" action=\"/ventes\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
 <label>Nom<input name=\"full_name\" required maxlength=\"120\"></label>\
 <label>Adresse<input name=\"email\" type=\"email\" required maxlength=\"180\"></label>\
 <label>Organisation<input name=\"organization\" maxlength=\"180\"></label>\
 <label>Langues<input name=\"languages\" maxlength=\"180\"></label>\
+<label>Pays, si indiqué<input name=\"country\" maxlength=\"80\"></label>\
+<label>Volume déclaré, si indiqué<input name=\"volume\" maxlength=\"120\"></label>\
 <label>Catégorie<select name=\"category\">{options}</select></label>\
 <label>Message<textarea name=\"message\" required minlength=\"8\" maxlength=\"4000\"></textarea></label>\
 <button class=\"btn\" type=\"submit\">Ouvrir le dossier</button></form></div></article>",
@@ -558,8 +593,9 @@ fn detail(csrf: &str, row: &Row, role: &str, err: Option<&str>) -> String {
             "<form class=\"form\" method=\"post\" action=\"/ventes/{}\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
 <button class=\"btn\" type=\"submit\" name=\"decision\" value=\"send\">Marquer comme envoyé</button>\
-<label>Motif si le dossier est perdu<textarea name=\"reason\" maxlength=\"2000\"></textarea></label>\
-<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"lost\">Marquer perdu</button></form>",
+<label>Motif du refus, ou contenu de la réponse reçue<textarea name=\"reason\" maxlength=\"2000\"></textarea></label>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"lost\">Marquer perdu</button>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"record_reply\">Enregistrer la réponse et arrêter les relances</button></form>",
             ui::esc(&row.id), ui::esc(csrf)
         );
     } else if row.step == "await_outcome" && role != "finance" {
@@ -568,16 +604,23 @@ fn detail(csrf: &str, row: &Row, role: &str, err: Option<&str>) -> String {
 <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
 <label>Motif<textarea name=\"reason\" required maxlength=\"2000\"></textarea></label>\
 <button class=\"btn\" type=\"submit\" name=\"decision\" value=\"won\">Marquer gagné</button>\
-<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"lost\">Marquer perdu</button></form>",
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"lost\">Marquer perdu</button>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"record_reply\">Enregistrer la réponse et arrêter les relances</button></form>",
             ui::esc(&row.id), ui::esc(csrf)
         );
     }
     format!(
         "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Ventes</p><h1>{}</h1>{err}\
-<p>Étape : <strong>{}</strong>. Complétude du formulaire : {} / 100.</p>\
+<p>Étape : <strong>{}</strong>. Complétude du formulaire : {} / 100. Score de qualification : {}.</p>\
 <p>{}</p><p>Questions : {}</p><pre>{}</pre>{form}\
 <p><a href=\"/ventes\">Retour</a></p></div></article>",
-        ui::esc(&row.name), ui::esc(&row.step), row.completeness, ui::esc(research), ui::esc(&row.questions), ui::esc(&row.draft)
+        ui::esc(&row.name),
+        ui::esc(&row.step),
+        row.completeness,
+        row.context.get("qualification_score").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_else(|| "—".into()),
+        ui::esc(research),
+        ui::esc(&row.questions),
+        ui::esc(&row.draft)
     )
 }
 

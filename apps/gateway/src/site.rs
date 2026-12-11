@@ -271,6 +271,9 @@ struct Inquiry {
     skills: String,
     languages: String,
     message: String,
+    origin: &'static str,
+    country: String,
+    volume_text: String,
 }
 
 fn kind_name(k: FormKind) -> &'static str {
@@ -419,6 +422,9 @@ fn validate_quote(f: &HashMap<String, String>) -> Result<Inquiry, &'static str> 
             "Le message doit faire au moins dix caractères.",
             "Le message est trop long.",
         )?,
+        origin: "contact",
+        country: bounded(field(f, "country"), 0, 80, "", "Le pays est trop long.")?,
+        volume_text: bounded(field(f, "volume"), 0, 120, "", "Le volume est trop long.")?,
     })
 }
 
@@ -467,6 +473,9 @@ fn validate_talent(f: &HashMap<String, String>) -> Result<Inquiry, &'static str>
             "Le message doit faire au moins dix caractères.",
             "Le message est trop long.",
         )?,
+        origin: "talent",
+        country: String::new(),
+        volume_text: String::new(),
     })
 }
 
@@ -850,9 +859,10 @@ async fn limited(
 async fn store(s: &AppState, hm: &HeaderMap, q: &Inquiry) -> Result<String, AppError> {
     let id = crypto::create_id("inq");
     let user = viewer(s, hm).await?;
-    sqlx::query("INSERT INTO public_inquiries (id, kind, service, full_name, email, organization, availability, skills, languages, message) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+    sqlx::query("INSERT INTO public_inquiries (id, kind, service, full_name, email, organization, availability, skills, languages, message, origin, country, volume_text) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
         .bind(&id).bind(q.kind).bind(&q.service).bind(&q.full_name).bind(&q.email).bind(&q.organization)
         .bind(&q.availability).bind(&q.skills).bind(&q.languages).bind(&q.message)
+        .bind(q.origin).bind(&q.country).bind(&q.volume_text)
         .execute(&s.pool).await.map_err(|e| { eprintln!("public inquiry insert failed: {e}"); e })?;
     let pillar = match q.service.as_str() {
         "school" => "school",

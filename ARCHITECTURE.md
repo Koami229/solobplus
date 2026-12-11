@@ -54,7 +54,7 @@ Currency of record for new amounts is `amounts.currency = USD` in `flow_config`.
 
 `business_sales_quote` (version 1) starts from a public quote (`kind = quote` on `public_inquiries`) or from a manual entry on `/ventes`.
 
-1. Intake copies the form. It does not write a company profile: no public source was provided.
+1. Intake copies the form from the contact page, a public quote, or a prospect entered by SOLOB+ Closer. A URL written in the message is cited and not fetched. If none is written, no company profile is produced. Rules score languages, service category, declared volume, an ISO date, and country, and they state why. The account, contact, opportunity and activities are stored from those fields only. A recorded reply stops the held J+3 and J+7 reminders. No price is added.
 2. Rules score how complete the form is, keep an ISO date from the message when one is present, and set a Business category only when the service field is already one of the six categories stored on projects. Otherwise the category stays empty and the page asks a person to choose. Nothing is emailed.
 3. The draft is deterministic and labelled as such. It repeats the form. A currency token that is not already in the dossier is refused.
 4. A reviewer, operator or admin approves or rejects that text. Finance does not approve the text.

@@ -55,6 +55,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "020_audit_append_only.sql",
         include_str!("../../../db/migrations/020_audit_append_only.sql"),
     ),
+    (
+        "021_sales_crm.sql",
+        include_str!("../../../db/migrations/021_sales_crm.sql"),
+    ),
 ];
 
 async fn migrator(conn: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
