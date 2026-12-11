@@ -31,6 +31,24 @@ class LogMailer(Mailer):
         return "logged"
 
 
+class SimulateMailer(Mailer):
+    """Production default. The message is recorded by the caller and never leaves the process."""
+
+    def send(self, to_email: str, subject: str, body: str) -> str:
+        return "simulated"
+
+
+def smtp_ready() -> bool:
+    host = (os.environ.get("SMTP_HOST") or "").strip()
+    from_addr = (os.environ.get("MAIL_FROM") or "").strip()
+    username = (os.environ.get("SMTP_USERNAME") or "").strip()
+    password = (os.environ.get("SMTP_PASSWORD") or "").strip()
+    transport = (os.environ.get("MAIL_TRANSPORT") or "").strip().lower()
+    if transport not in {"", "smtp"}:
+        return False
+    return bool(host and from_addr and username and password)
+
+
 class SmtpMailer(Mailer):
     def __init__(self, host: str, port: int, from_addr: str, username: str | None, password: str | None):
         self.host = host
@@ -56,17 +74,22 @@ class SmtpMailer(Mailer):
 def mailer_from_env() -> Mailer:
     app_env = (os.environ.get("APP_ENV") or "").strip().lower()
     transport = (os.environ.get("MAIL_TRANSPORT") or "").strip().lower()
-    if not transport:
-        transport = "log" if app_env in {"development", "test", ""} else "smtp"
     if transport == "log":
         if app_env == "production":
             raise RuntimeError("MAIL_TRANSPORT=log is refused when APP_ENV=production.")
         return LogMailer()
-    if transport != "smtp":
-        raise RuntimeError("MAIL_TRANSPORT must be log or smtp.")
-    host = (os.environ.get("SMTP_HOST") or "").strip()
-    from_addr = (os.environ.get("MAIL_FROM") or "").strip()
-    if not host or not from_addr:
-        raise RuntimeError("SMTP_HOST and MAIL_FROM are required when MAIL_TRANSPORT=smtp.")
-    port = int(os.environ.get("SMTP_PORT") or "587")
-    return SmtpMailer(host, port, from_addr, os.environ.get("SMTP_USERNAME"), os.environ.get("SMTP_PASSWORD"))
+    if smtp_ready():
+        port = int(os.environ.get("SMTP_PORT") or "587")
+        return SmtpMailer(
+            os.environ["SMTP_HOST"].strip(),
+            port,
+            os.environ["MAIL_FROM"].strip(),
+            os.environ.get("SMTP_USERNAME"),
+            os.environ.get("SMTP_PASSWORD"),
+        )
+    if not transport:
+        if app_env in {"development", "test", ""}:
+            return LogMailer()
+    elif transport not in {"simulate", "smtp"}:
+        raise RuntimeError("MAIL_TRANSPORT must be log, simulate, or smtp.")
+    return SimulateMailer()

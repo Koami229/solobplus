@@ -176,11 +176,16 @@ def sales_record_send(conn, inst: Instance) -> dict:
         status = "held"
         draft_stored = "Envoi retenu. Aucun message n'est parti."
     else:
-        draft_stored = draft if status == "logged" else "Message remis au transport. Le texte n'est pas recopié ici."
+        if status == "logged":
+            draft_stored = draft
+        elif status == "simulated":
+            draft_stored = "Envoi simulé. Aucun message n'est parti."
+        else:
+            draft_stored = "Message remis au transport. Le texte n'est pas recopié ici."
     new_id = _ids()
     conn.execute(
         """INSERT INTO outbox (id, to_email, subject, body, status, sent_at)
-           VALUES (%s,%s,%s,%s,%s, CASE WHEN %s='held' THEN NULL ELSE now() END)""",
+           VALUES (%s,%s,%s,%s,%s, CASE WHEN %s IN ('held', 'simulated') THEN NULL ELSE now() END)""",
         (new_id("out"), email, subject, draft_stored, status, status),
     )
     for kind, days in (("relance_j3", 3), ("relance_j7", 7)):

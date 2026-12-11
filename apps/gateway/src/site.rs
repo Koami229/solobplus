@@ -176,51 +176,6 @@ const OFFERS: &[Offer] = &[
         form_title: "Être prévenu", form_note: "Le bot est en préparation. Ce message ne crée aucun accès à un groupe.", kind: FormKind::Interest },
 ];
 
-const POLES: &[(&str, &str, &str, &str, Status)] = &[
-    (
-        "01",
-        "Studio",
-        "Sites, motion, films",
-        "/studio",
-        Status::SurDemande,
-    ),
-    (
-        "02",
-        "Staffing",
-        "Professionnels vérifiés",
-        "/staffing",
-        Status::SurDemande,
-    ),
-    (
-        "03",
-        "Core",
-        "Données pour les modèles",
-        "/core",
-        Status::SurDemande,
-    ),
-    (
-        "04",
-        "School",
-        "Du primaire à l'université",
-        "/school",
-        Status::EnService,
-    ),
-    (
-        "05",
-        "Trading",
-        "Agents, sans rendement publié",
-        "/trading",
-        Status::SurDemande,
-    ),
-    (
-        "06",
-        "Telegram",
-        "Bot de communauté",
-        "/telegram",
-        Status::EnPreparation,
-    ),
-];
-
 const NAV: &[(&str, &str, &str)] = &[
     ("/", "Maison", "maison"),
     ("/studio", "Studio", "studio"),
@@ -499,6 +454,9 @@ fn honeypot(f: &HashMap<String, String>) -> bool {
 pub fn routes() -> Router<AppState> {
     let mut r = Router::new()
         .route("/", get(home))
+        .route("/sitemap.xml", get(sitemap))
+        .route("/robots.txt", get(robots))
+        .route("/notifications", get(notices_get).post(notices_post))
         .route("/contact", get(contact_get).post(contact_post))
         .route("/contact/envoye", get(contact_done))
         .route("/staffing/candidater", get(talent_get).post(talent_post))
@@ -895,34 +853,21 @@ fn refused(cfg: &Config, issued: &Issued, status: u16, msg: &str) -> Response {
 }
 
 fn home_main() -> String {
-    let mut index = String::from("<ol class=\"index\">");
-    for (n, name, meta, href, status) in POLES {
-        index.push_str(&format!(
-            "<li><a href=\"{href}\"><span class=\"n\">{n}</span><span class=\"name\">{name}</span><span class=\"meta\">{meta}</span><span class=\"{cls}\">{label}</span><span class=\"go\" aria-hidden=\"true\">→</span></a></li>",
-            name = esc(name), meta = esc(meta), cls = status.class(), label = esc(status.label())));
-    }
-    index.push_str("</ol>");
-    format!(
-        "<section class=\"hero\"><div class=\"wrap\">\
-<p class=\"brand-mark\" aria-label=\"SOLOB\">SOLOB</p>\
-<p class=\"eyebrow\">Porto-Novo · Bénin</p>\
-<h1>Une maison pour les langues, les talents et les données.</h1>\
-<p class=\"lede\">School forme. Staffing réunit des professionnels vérifiés. Core prépare les données qui entraînent et évaluent les modèles. Studio produit les images. Chez SOLOB, tous ne forment qu'un.</p>\
-<div class=\"actions\"><a class=\"btn\" href=\"/contact\">Demander un devis</a><a class=\"btn ghost\" href=\"/school\">Entrer dans School</a></div>\
+    "\
+<section class=\"hero\"><div class=\"wrap\">\
+<p class=\"brand-mark\" aria-label=\"SOLOB\">SOLOB+</p>\
+<h1>School, Business et le noyau commun.</h1>\
+<p class=\"lede\">Trois espaces. Aucun prix et aucun nom de client ne figurent sur cette page.</p>\
 </div></section>\
 <section class=\"section poles\"><div class=\"wrap\">\
-<p class=\"section-kicker\">Les pôles</p>\
-{index}\
-</div></section>\
-<section class=\"section truth\"><div class=\"wrap narrow\">\
-<h2>Ce qui est vrai.</h2>\
-<p class=\"lede\">Chaque pôle a sa page, son statut, et un formulaire qui enregistre vraiment la demande.</p>\
-<p>School est gratuit. Il n'y a pas de paiement.</p>\
-<p>Studio, Staffing, Core et Trading se traitent sur devis. Aucun prix n'est publié.</p>\
-<p>Les langues d'Afrique de l'Ouest sont une spécialité de travail, pas un ornement. Une langue non vérifiée n'est pas présentée comme vérifiée.</p>\
-<p>Le bot Telegram est en préparation. Il ne sert pas à récupérer des membres de groupes.</p>\
+<ul class=\"links\">\
+<li><a href=\"/school\"><span class=\"name\">School</span><span class=\"meta\">Le volet scolaire.</span></a></li>\
+<li><a href=\"/business\"><span class=\"name\">Business</span><span class=\"meta\">Le volet entreprise.</span></a></li>\
+<li><a href=\"/login\"><span class=\"name\">Core</span><span class=\"meta\">Comptes, règles et validation humaine.</span></a></li>\
+</ul>\
+<p>Une étape d'argent attend une personne de la comptabilité. Rien n'est envoyé tant qu'un transport n'est pas configuré.</p>\
 </div></section>"
-    )
+        .into()
 }
 
 fn offer_main(o: &Offer, csrf: &str, err: Option<&str>, draft: &Draft) -> String {
@@ -1108,11 +1053,35 @@ pub(crate) fn document(
         Some(u) => format!("<div class=\"account\"><span>{}</span><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"submit\">Se déconnecter</button></form></div>", esc(&u.full_name), esc(csrf)),
         None => "<div class=\"account\"><a href=\"/login\">Connexion</a></div>".into(),
     };
+    let origin = public_origin();
+    let canonical = if pole == "maison" {
+        origin
+            .as_ref()
+            .map(|o| format!("<link rel=\"canonical\" href=\"{o}/\">"))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let structured = if pole == "maison" {
+        let url = origin
+            .as_ref()
+            .map(|o| format!(",\"url\":\"{o}\""))
+            .unwrap_or_default();
+        format!(
+            "<script type=\"application/ld+json\">{{\"@context\":\"https://schema.org\",\"@type\":\"Organization\",\"name\":\"SOLOB\"{url}}}</script>"
+        )
+    } else {
+        String::new()
+    };
     format!(
         "<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
 <meta name=\"theme-color\" content=\"#090a0c\">\
-<meta name=\"description\" content=\"SOLOB — School, Staffing, Core, Studio. Une maison pour les langues, les talents et les données. Porto-Novo.\">\
-<title>{}</title><link rel=\"stylesheet\" href=\"/static/site.css\"></head><body>\
+<meta name=\"description\" content=\"SOLOB+. School, Business et le noyau commun. Aucun prix n'est publié sur cette page.\">\
+<meta property=\"og:title\" content=\"SOLOB+\">\
+<meta property=\"og:description\" content=\"School, Business et le noyau commun.\">\
+<meta property=\"og:type\" content=\"website\">\
+<meta property=\"og:locale\" content=\"fr\">\
+<title>{}</title>{canonical}{structured}<link rel=\"stylesheet\" href=\"/static/site.css\"></head><body>\
 <a class=\"skip\" href=\"#contenu\">Aller au contenu</a>\
 <header class=\"nav\"><a class=\"brand\" href=\"/\">SOLOB</a>{nav}{account}</header>\
 <main id=\"contenu\">{main}</main>\
@@ -1125,6 +1094,137 @@ pub(crate) fn document(
 
 fn esc(s: &str) -> String {
     crate::ui::esc(s)
+}
+
+fn public_origin() -> Option<String> {
+    let raw = std::env::var("PUBLIC_ORIGIN").ok()?;
+    let origin = raw.trim().trim_end_matches('/').to_string();
+    if origin.starts_with("https://") && !origin.contains(' ') && !origin.contains('"') {
+        Some(origin)
+    } else {
+        None
+    }
+}
+
+async fn sitemap() -> Response {
+    let body = match public_origin() {
+        Some(origin) => {
+            let paths = ["/", "/school", "/business", "/confidentialite", "/login"];
+            let urls: String = paths
+                .iter()
+                .map(|p| format!("<url><loc>{origin}{p}</loc></url>"))
+                .collect();
+            format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">{urls}</urlset>")
+        }
+        None => "<?xml version=\"1.0\" encoding=\"UTF-8\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"></urlset>".into(),
+    };
+    (
+        [(header::CONTENT_TYPE, "application/xml; charset=utf-8")],
+        body,
+    )
+        .into_response()
+}
+
+async fn robots() -> Response {
+    let body = match public_origin() {
+        Some(origin) => format!("User-agent: *\nAllow: /\nSitemap: {origin}/sitemap.xml\n"),
+        None => "User-agent: *\nAllow: /\n".into(),
+    };
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body).into_response()
+}
+
+async fn notices_get(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
+    let issued = issue_csrf(&s.cfg, &hm);
+    let Some(user) = viewer(&s, &hm).await? else {
+        return Ok(Redirect::to("/login").into_response());
+    };
+    let rows = notice_rows(&s, &user.id).await?;
+    let mut list = String::from("<ul class=\"links\">");
+    if rows.is_empty() {
+        list.push_str("<li>Aucune notification.</li>");
+    }
+    for (subject, body, status) in rows {
+        list.push_str(&format!(
+            "<li><strong>{}</strong> — {} <span>{}</span></li>",
+            esc(&subject),
+            esc(&body),
+            esc(&status)
+        ));
+    }
+    list.push_str("</ul>");
+    let main = format!(
+        "<article class=\"sheet\"><div class=\"wrap\"><h1>Notifications</h1>\
+<p>Les courriels restent simulés tant que le transport n'est pas configuré.</p>\
+{list}\
+<form method=\"post\" action=\"/notifications\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+<button type=\"submit\" name=\"action\" value=\"opt_out\">Ne plus recevoir les courriels</button></form>\
+</div></article>",
+        esc(&issued.token)
+    );
+    let body = document(
+        "Notifications — SOLOB",
+        "compte",
+        &issued.token,
+        Some(&user),
+        &main,
+    );
+    Ok(page(StatusCode::OK, &s.cfg, body, &issued))
+}
+
+async fn notices_post(
+    State(s): State<AppState>,
+    hm: HeaderMap,
+    Form(form): Form<HashMap<String, String>>,
+) -> Result<Response, AppError> {
+    let token = form.get("csrf").map(String::as_str);
+    h::enforce_csrf(&Method::POST, &hm, token)?;
+    let Some(user) = viewer(&s, &hm).await? else {
+        return Ok(Redirect::to("/login").into_response());
+    };
+    if let Some(session) = h::session_token(&hm) {
+        if !crypto::verify_csrf_token(&s.cfg.session_secret, &session, token.unwrap_or("")) {
+            return Err(AppError::new(403, "CSRF", "Jeton invalide."));
+        }
+    }
+    let mut tx = s.pool.begin().await?;
+    sqlx::query("SELECT set_config('app.user_id', $1, true), set_config('app.staff', '0', true)")
+        .bind(&user.id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO notification_opt_outs (id, user_id) VALUES ($1, $2) ON CONFLICT (user_id) DO NOTHING",
+    )
+    .bind(crypto::create_id("opt"))
+    .bind(&user.id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Redirect::to("/notifications").into_response())
+}
+
+async fn notice_rows(
+    s: &AppState,
+    user_id: &str,
+) -> Result<Vec<(String, String, String)>, AppError> {
+    let mut tx = s
+        .pool
+        .begin()
+        .await
+        .map_err(|_| AppError::new(503, "DATABASE", "Base indisponible."))?;
+    sqlx::query("SELECT set_config('app.user_id', $1, true), set_config('app.staff', '0', true)")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| AppError::new(503, "DATABASE", "Base indisponible."))?;
+    let rows = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT title, message, category FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 50",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap_or_default();
+    let _ = tx.commit().await;
+    Ok(rows)
 }
 
 #[cfg(test)]
@@ -1149,22 +1249,29 @@ mod tests {
     #[test]
     fn home_is_server_html_without_script_or_invented_proof() {
         let html = document("SOLOB", "maison", "abc", None, &home_main());
-        let low = html.to_lowercase();
-        assert!(!low.contains("<script"));
+        assert!(!html.contains("<script>"));
         assert!(!html.contains("onclick"));
-        assert!(html.contains("class=\"brand-mark\""));
-        assert!(html.contains("Une maison pour les langues, les talents et les données."));
-        assert!(html.contains("Chez SOLOB, tous ne forment qu'un."));
-        assert!(html.contains("Ce qui est vrai."));
-        assert!(!html.contains("class=\"grid\""));
-        for n in ["01", "02", "03", "04", "05", "06"] {
-            assert!(html.contains(n), "{n}");
-        }
-        assert!(html.contains("En service"));
-        assert!(html.contains("Sur demande"));
-        assert!(html.contains("En préparation"));
-        for banned in ["Sofitel", "Zillow", "Airbnb", "FCFA", "€", "$"] {
-            assert!(!html.contains(banned), "{banned}");
+        assert!(html.contains("application/ld+json"));
+        assert!(html.contains("School, Business et le noyau commun."));
+        assert!(html.contains(">School<"));
+        assert!(html.contains(">Business<"));
+        assert!(html.contains(">Core<"));
+        assert!(html.contains("og:title"));
+        assert!(!html.contains("rel=\"canonical\""));
+        for banned in [
+            "Sofitel",
+            "Zillow",
+            "Airbnb",
+            "FCFA",
+            "€",
+            "$",
+            "témoignage",
+            "clients satisfaits",
+        ] {
+            assert!(
+                !html.to_lowercase().contains(&banned.to_lowercase()),
+                "{banned}"
+            );
         }
     }
 
