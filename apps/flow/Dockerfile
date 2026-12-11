@@ -4,7 +4,7 @@ COPY apps/flow/requirements.txt /tmp/requirements.txt
 RUN python -m venv /venv && /venv/bin/pip install --no-cache-dir -r /tmp/requirements.txt
 
 FROM debian:bookworm-slim AS grader
-RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends cmake make g++ ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY apps/grading /src
