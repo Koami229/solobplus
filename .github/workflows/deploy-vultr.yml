@@ -1,0 +1,69 @@
+# Manual deploy. This workflow does not run on push or on a pull request.
+# The environment "vultr" is where a reviewer approves the run before any step.
+# Empty secrets stop the job before any network connection.
+name: Deploy Vultr
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Tapez DEPLOY pour continuer. Aucun hôte n'est écrit dans ce fichier.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Release on the Vultr VM
+    runs-on: ubuntu-latest
+    environment: vultr
+    env:
+      VULTR_SSH_HOST: ${{ secrets.VULTR_SSH_HOST }}
+      VULTR_SSH_USER: ${{ secrets.VULTR_SSH_USER }}
+      VULTR_SSH_KEY: ${{ secrets.VULTR_SSH_KEY }}
+      VULTR_SSH_KNOWN_HOSTS: ${{ secrets.VULTR_SSH_KNOWN_HOSTS }}
+    steps:
+      - name: Require the confirmation word
+        run: |
+          if [ "${{ github.event.inputs.confirm }}" != "DEPLOY" ]; then
+            echo "Confirmation refusée. Aucune connexion n'a été ouverte."
+            exit 1
+          fi
+
+      - name: Stop when a required secret is missing
+        run: |
+          missing=0
+          for name in VULTR_SSH_HOST VULTR_SSH_USER VULTR_SSH_KEY VULTR_SSH_KNOWN_HOSTS; do
+            if [ -z "${!name}" ]; then
+              echo "Secret manquant : ${name}"
+              missing=1
+            fi
+          done
+          if [ "$missing" = 1 ]; then
+            echo "Déploiement arrêté. Aucune connexion n'a été ouverte."
+            exit 1
+          fi
+
+      - name: Run release.sh on the VM and roll back if the smoke check fails
+        run: |
+          install -m 700 /dev/null "$RUNNER_TEMP/vultr_key"
+          printf '%s\n' "$VULTR_SSH_KEY" > "$RUNNER_TEMP/vultr_key"
+          install -m 644 /dev/null "$RUNNER_TEMP/known_hosts"
+          printf '%s\n' "$VULTR_SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          ssh -i "$RUNNER_TEMP/vultr_key" \
+            -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" \
+            -o StrictHostKeyChecking=yes \
+            "${VULTR_SSH_USER}@${VULTR_SSH_HOST}" \
+            'set -euo pipefail
+             cd /opt/solob
+             release=$(./deploy/vultr/release.sh)
+             set +e
+             if [ -f apps/.env ]; then set -a; . apps/.env; set +a; fi
+             python3 apps/scripts/smoke_e2e.py
+             code=$?
+             if [ "$code" != 0 ]; then
+               ./deploy/vultr/rollback.sh "$release" || true
+               exit "$code"
+             fi'

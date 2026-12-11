@@ -116,10 +116,7 @@ pub async fn suivi_get(State(s): State<AppState>, hm: HeaderMap) -> Result<Respo
         ));
     }
     let token = flow_token(&hm);
-    let main = match token
-        .as_deref()
-        .and_then(|t| if token_ok(t) { Some(t) } else { None })
-    {
+    let main = match token.as_deref().filter(|t| token_ok(t)) {
         Some(t) => match load_by_token(&s, t).await? {
             Some(row) => status_main(&issued.token, &row, None),
             None => email_main(

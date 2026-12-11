@@ -1,0 +1,6 @@
+# Blocking Python checks for CI. F is unused or undefined names.
+# E9 is syntax that would not run. School's compact one-line style stays.
+extend-exclude = ["archive", "target", ".venv"]
+
+[lint]
+select = ["F", "E9"]

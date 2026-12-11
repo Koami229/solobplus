@@ -1,0 +1,7 @@
+# rsa and libsqlite3-sys come from optional sqlx drivers (MySQL, SQLite).
+# The gateway builds only the Postgres driver. sqlx 0.8.6 pins those versions.
+[advisories]
+ignore = [
+    "RUSTSEC-2023-0071",
+    "RUSTSEC-2026-0459",
+]

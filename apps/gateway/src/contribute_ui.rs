@@ -61,7 +61,7 @@ pub fn content_issue(t: &str) -> Option<&'static str> {
     let words: Vec<&str> = t.split_whitespace().collect();
     if words.iter().any(|w| {
         let w = w.trim_matches(|c: char| !c.is_alphanumeric());
-        w.contains('@') && w.split('@').nth(1).map_or(false, |d| d.contains('.'))
+        w.contains('@') && w.split('@').nth(1).is_some_and(|d| d.contains('.'))
     }) {
         return Some("Le texte semble contenir une adresse email (donnée personnelle).");
     }

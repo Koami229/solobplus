@@ -4,6 +4,7 @@
 //! - une tâche soumise passe « à relire » seulement avec transcription ET traduction ;
 //! - le relecteur doit être différent de l'auteur (SELF_REVIEW) ; un refus exige un commentaire ;
 //! - la livraison n'est possible qu'après validation (STEP_ORDER).
+//!
 //! Les preuves de droits et de consentement ne sont visibles que de l'équipe (RLS, migration 011) ;
 //! les annotatrices voient titre, langue et licence via la vue annotation_sources_catalog.
 use crate::launch_ui::{

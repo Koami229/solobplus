@@ -4,8 +4,6 @@ from __future__ import annotations
 import hmac, json, os, secrets
 from types import SimpleNamespace
 from typing import Optional
-import psycopg
-from psycopg.rows import dict_row
 from fastapi import Depends, FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field

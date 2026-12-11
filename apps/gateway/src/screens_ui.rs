@@ -76,7 +76,7 @@ pub async fn domains(State(s): State<AppState>, hm: HeaderMap) -> Result<Respons
     for (key, total, waiting) in rows {
         list.push_str(&format!(
             "<li>{} — {} dossier(s), {} en attente d'une personne. <a href=\"{}\">Ouvrir</a></li>",
-            ui::esc(&domain_label(&key)),
+            ui::esc(domain_label(&key)),
             total,
             waiting,
             ui::esc(domain_href(&key))
