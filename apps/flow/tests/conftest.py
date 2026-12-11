@@ -23,6 +23,7 @@ MIGRATIONS = [
     ROOT / "db/migrations/020_audit_append_only.sql",
     ROOT / "db/migrations/021_sales_crm.sql",
     ROOT / "db/migrations/022_staffing_complete.sql",
+    ROOT / "db/migrations/023_finance_flows.sql",
 ]
 GRADER = ROOT / "apps/grading/build/solob-grade"
 

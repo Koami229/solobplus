@@ -42,6 +42,8 @@ A managed AI operations and qualified talent delivery platform — **not** an op
 
 ## SOLOB Flow — candidature, contrôle de langue, approbation
 
+Finance reads a pasted invoice, reconciles it with recorded documents, and records a simulated payment only. No payment provider is connected. The empty keys and the pages are described in [ARCHITECTURE.md](ARCHITECTURE.md).
+
 A talent applies on `/staffing/candidater`. Flow drafts an offer with no rate, then assigns a School language check scored by `solob-grade`. A reviewer reads the copy, types an interview slot, and approves, rejects, or keeps the person in the pool from `/staffing/approbations`. Finance approves the USD amount. A person confirms the onboarding checklist before any mission is created. Rejection stores the reason, visible on `/staffing/suivi`. Amount, timezone, calendar, reminder, and mobile-money keys in `flow_config` stay unset. Details and the local commands are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Quick start

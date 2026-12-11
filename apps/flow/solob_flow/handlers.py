@@ -24,6 +24,7 @@ def new_id(prefix: str) -> str:
 
 
 def run(conn, name: str, inst: Instance) -> dict:
+    from . import finance as fin
     fn = {
         "intake": intake,
         "draft_offer": draft_offer,
@@ -39,6 +40,17 @@ def run(conn, name: str, inst: Instance) -> dict:
         "sales_record_send": __import__("solob_flow.sales", fromlist=["sales_record_send"]).sales_record_send,
         "sales_close_lost": __import__("solob_flow.sales", fromlist=["sales_close_lost"]).sales_close_lost,
         "sales_create_project": __import__("solob_flow.sales", fromlist=["sales_create_project"]).sales_create_project,
+        "finance_extract": fin.finance_extract,
+        "finance_reconcile": fin.finance_reconcile,
+        "finance_anomalies": fin.finance_anomalies,
+        "finance_simulate_payment": fin.finance_simulate_payment,
+        "finance_plan_reminder": fin.finance_plan_reminder,
+        "finance_confirm_statement": fin.finance_confirm_statement,
+        "finance_record_support": fin.finance_record_support,
+        "finance_close_refused": fin.finance_close_refused,
+        "finance_open_batch": fin.finance_open_batch,
+        "finance_simulate_payout": fin.finance_simulate_payout,
+        "finance_batch_refused": fin.finance_batch_refused,
     }.get(name)
     if fn is None:
         raise FlowError(500, "UNKNOWN_HANDLER", f"Gestionnaire inconnu : {name}")
