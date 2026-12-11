@@ -24,6 +24,7 @@ def client():
     with psycopg.connect(DB, autocommit=True) as c:
         for f in ("005_human_review.sql", "006_contributions.sql"):
             c.execute((MIG / f).read_text())
+        c.execute("GRANT SELECT, INSERT, UPDATE ON ai_answer_feedback TO solob_app")
     return TestClient(create_app(DB, SECRET))
 
 def material(uid):
