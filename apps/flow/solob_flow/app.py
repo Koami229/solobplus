@@ -16,6 +16,7 @@ from .service import (
     apply_command, connect, start_document, start_inquiry, start_payout, start_purchase, start_quote, start_ticket,
 )
 from . import worker
+from .observe import REQUEST_ID, Timer, accept_request_id, log_http
 
 REVIEW_ROLES = {"reviewer", "operator", "admin"}
 
@@ -49,6 +50,19 @@ def create_app(database_url: Optional[str] = None, service_secret: Optional[str]
     secret = service_secret if service_secret is not None else service_secret_from_env()
     app = FastAPI(title="solob-flow", docs_url=None, redoc_url=None, openapi_url=None)
 
+    @app.middleware("http")
+    async def _correlate(request: Request, call_next):
+        rid = accept_request_id(request.headers.get("x-solob-request-id"))
+        token = REQUEST_ID.set(rid)
+        timer = Timer()
+        try:
+            response = await call_next(request)
+        finally:
+            REQUEST_ID.reset(token)
+        response.headers["x-solob-request-id"] = rid
+        log_http("solob-flow", rid, request.method, request.url.path, response.status_code, timer.ms())
+        return response
+
     @app.exception_handler(FlowError)
     async def _flow_error(_: Request, e: FlowError):
         return JSONResponse({"ok": False, "error": {"code": e.code, "message": e.message}}, status_code=e.status)
@@ -66,19 +80,46 @@ def create_app(database_url: Optional[str] = None, service_secret: Optional[str]
             return JSONResponse({"ok": False, "service": "solob-flow"}, status_code=503)
         return {"ok": True, "service": "solob-flow"}
 
+    @app.get("/healthz")
+    def healthz():
+        return {"ok": True, "service": "solob-flow", "check": "live"}
+
+    @app.get("/readyz")
+    def readyz():
+        return health()
+
     @app.get("/metrics")
     def metrics():
         try:
             with connect(db_url) as conn:
                 runs = conn.execute("SELECT status, COUNT(*) AS n FROM workflow_runs GROUP BY status").fetchall()
                 dead = conn.execute("SELECT COUNT(*) AS n FROM step_jobs WHERE status='dead'").fetchone()["n"]
+                pending = conn.execute("SELECT COUNT(*) AS n FROM step_jobs WHERE status='pending'").fetchone()["n"]
                 calls = conn.execute("SELECT COUNT(*) AS n FROM ai_calls").fetchone()["n"]
+                duration = conn.execute("SELECT COALESCE(SUM(duration_ms), 0) AS n FROM ai_calls").fetchone()["n"]
+                wait = conn.execute(
+                    """SELECT COUNT(*) AS n,
+                              COALESCE(MAX(EXTRACT(EPOCH FROM (now() - created_at))), 0) AS oldest
+                       FROM human_tasks WHERE status='pending'"""
+                ).fetchone()
         except Exception:
             return PlainTextResponse("solob_flow_up 0\n", status_code=503)
-        lines = ["solob_flow_up 1", f"solob_step_jobs_dead {dead}", f"solob_ai_calls {calls}"]
+        oldest = int(wait["oldest"] or 0)
+        lines = [
+            "solob_flow_up 1",
+            f"solob_step_jobs_dead {dead}",
+            f"solob_step_jobs_pending {pending}",
+            f"solob_ai_calls {calls}",
+            f"solob_ai_duration_ms {int(duration or 0)}",
+            "# No token count and no cost are stored. Neither is emitted.",
+            f"solob_human_tasks_pending {wait['n']}",
+            f"solob_human_wait_oldest_seconds {oldest}",
+        ]
         for row in runs:
-            lines.append(f'solob_workflow_runs{{status="{row["status"]}"}} {row["n"]}')
-        return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
+            status = str(row["status"]).replace('"', "")
+            lines.append(f'solob_workflow_runs{{status="{status}"}} {row["n"]}')
+        text = "\n".join(lines) + "\n"
+        return PlainTextResponse(text, media_type="text/plain; version=0.0.4")
 
     @app.post("/v1/support/tickets/{ticket_id}/start")
     def start_support_ticket(ticket_id: str, x_solob_service_secret: str = Header(default="")):

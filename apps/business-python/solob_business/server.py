@@ -3,7 +3,10 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
+import sys
 import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,6 +18,29 @@ from .service import BUSINESS_ROLES, CREATED_ACTIONS, BusinessService
 
 SERVICE_NAME = "business-python"
 _ID = r"[A-Za-z0-9_-]{1,80}"
+_HEX = re.compile(r"^[0-9a-fA-F]{16}$")
+
+
+def _request_id(headers) -> str:
+    raw = (headers.get("x-solob-request-id") or "").strip()
+    if _HEX.match(raw):
+        return raw.lower()
+    import secrets
+    return secrets.token_hex(8)
+
+
+def _log_http(request_id: str, method: str, path: str, status: int, latency_ms: int) -> None:
+    path = path.split("?", 1)[0]
+    if "@" in path:
+        path = "/"
+    sys.stderr.write(json.dumps({
+        "service": SERVICE_NAME,
+        "request_id": request_id,
+        "method": method,
+        "path": path,
+        "status": status,
+        "latency_ms": latency_ms,
+    }, ensure_ascii=True) + "\n")
 
 
 def error_body(code: str, message: str) -> dict:
@@ -88,12 +114,32 @@ def make_handler(app: BusinessApp):
 
         def _handle(self, method):
             path = self.path.split("?", 1)[0]
+            request_id = _request_id(self.headers)
+            started = time.perf_counter()
             status = 200
             try:
                 if path == "/health" and method == "GET":
                     body = {"ok": True, "service": SERVICE_NAME}
                 elif path == "/health":
                     raise AppError(405, "METHOD_NOT_ALLOWED", "GET only.")
+                elif path == "/healthz" and method == "GET":
+                    body = {"ok": True, "service": SERVICE_NAME, "check": "live"}
+                elif path == "/readyz" and method == "GET":
+                    try:
+                        with app.db.pool.connection() as c:
+                            c.execute("SELECT 1")
+                        body = {"ok": True, "service": SERVICE_NAME, "check": "ready", "database": "up"}
+                    except Exception:
+                        status, body = 503, {"ok": False, "service": SERVICE_NAME, "check": "ready", "database": "down"}
+                elif path == "/metrics" and method == "GET":
+                    database = "1"
+                    try:
+                        with app.db.pool.connection() as c:
+                            c.execute("SELECT 1")
+                    except Exception:
+                        database = "0"
+                    self._send_text(200, f"solob_business_up 1\nsolob_business_database_up {database}\n# No cost is stored.\n", request_id, started)
+                    return
                 elif path == "/projects" and method == "POST":
                     actor = app.actor(self.headers)
                     token = ACTOR.set(actor)
@@ -143,15 +189,29 @@ def make_handler(app: BusinessApp):
             except Exception:
                 traceback.print_exc()
                 status, body = 500, error_body("INTERNAL_ERROR", "Unexpected error.")
-            self._send(status, body)
+            self._send(status, body, request_id, started)
 
-        def _send(self, status, body):
+        def _send(self, status, body, request_id="", started=None):
             raw = json.dumps(body).encode("utf-8")
             self.send_response(status)
             self.send_header("content-type", "application/json")
+            if request_id:
+                self.send_header("x-solob-request-id", request_id)
             self.send_header("content-length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+            if started is not None:
+                _log_http(request_id, self.command, self.path.split("?", 1)[0], status, int((time.perf_counter() - started) * 1000))
+
+        def _send_text(self, status, text, request_id, started):
+            raw = text.encode("utf-8")
+            self.send_response(status)
+            self.send_header("content-type", "text/plain; version=0.0.4")
+            self.send_header("x-solob-request-id", request_id)
+            self.send_header("content-length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            _log_http(request_id, self.command, self.path.split("?", 1)[0], status, int((time.perf_counter() - started) * 1000))
 
     return Handler
 

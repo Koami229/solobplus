@@ -1,9 +1,11 @@
 """In-process School grader. The C++ binary remains only for the parity check."""
 from __future__ import annotations
 import json
+import logging
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from .errors import FlowError
@@ -35,13 +37,37 @@ def encode(questions: list[dict], answers: list[str], max_score: float) -> bytes
     return out
 
 
+def _grader_log(kind: str, questions: list[dict], latency_ms: int, ok: bool) -> None:
+    from .observe import REQUEST_ID
+    logging.getLogger("solob_flow").info(json.dumps({
+        "service": "solob-flow",
+        "event": "grader",
+        "request_id": REQUEST_ID.get(),
+        "grader": kind,
+        "questions": len(questions),
+        "latency_ms": latency_ms,
+        "ok": ok,
+    }, ensure_ascii=True))
+
+
 def grade(questions: list[dict], answers: list[str], max_score: float) -> dict:
-    return grade_in_process(questions, answers, max_score)
+    started = time.perf_counter()
+    try:
+        result = grade_in_process(questions, answers, max_score)
+    except Exception:
+        _grader_log("python", questions, int((time.perf_counter() - started) * 1000), False)
+        raise
+    _grader_log("python", questions, int((time.perf_counter() - started) * 1000), True)
+    return result
 
 
 def grade_with_cpp(questions: list[dict], answers: list[str], max_score: float) -> dict:
     binary = os.environ.get("GRADER_BIN") or str(DEFAULT_BIN)
+    configured = bool(os.environ.get("GRADER_BIN")) or DEFAULT_BIN.is_file()
+    started = time.perf_counter()
     r = subprocess.run([binary], input=encode(questions, answers, max_score), capture_output=True, timeout=5, check=False)
-    if r.returncode != 0:
+    ok = r.returncode == 0
+    _grader_log("cpp" if configured else "cpp_missing", questions, int((time.perf_counter() - started) * 1000), ok)
+    if not ok:
         raise FlowError(500, "GRADER_FAILED", "Le moteur C++ a refusé la copie.")
     return json.loads(r.stdout)

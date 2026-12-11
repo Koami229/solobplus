@@ -16,6 +16,7 @@ pub mod finance_ui;
 pub mod flow_ui;
 pub mod http;
 pub mod launch_ui;
+pub mod observe;
 pub mod ops_ui;
 pub mod quotes_ui;
 pub mod rate_limit;
