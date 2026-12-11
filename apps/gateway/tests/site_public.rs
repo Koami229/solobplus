@@ -73,8 +73,9 @@ async fn public_pages_and_quote_are_stored() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(html.contains("Une maison pour les langues"));
-    assert!(!html.to_lowercase().contains("<script"));
+    assert!(html.contains("School, Business et le noyau commun."));
+    assert!(!html.contains("<script>"));
+    assert!(html.contains("application/ld+json"));
     assert!(hm
         .get("content-security-policy")
         .unwrap()

@@ -26,6 +26,7 @@ MIGRATIONS = [
     ROOT / "db/migrations/023_finance_flows.sql",
     ROOT / "db/migrations/024_support_purchasing.sql",
     ROOT / "db/migrations/025_org_isolation.sql",
+    ROOT / "db/migrations/026_notifications.sql",
 ]
 GRADER = ROOT / "apps/grading/build/solob-grade"
 
