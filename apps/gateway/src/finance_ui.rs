@@ -245,6 +245,16 @@ pub async fn item_post(
             )
             .await;
         };
+        if decision == "modify_amount" && u.role != "finance" {
+            return show_error(
+                &s,
+                &issued,
+                u,
+                &id,
+                "Seul le rôle Comptabilité et Finance modifie un montant.",
+            )
+            .await;
+        }
         let command = if decision == "modify_amount" {
             "modify_amount"
         } else {
@@ -264,6 +274,16 @@ pub async fn item_post(
         )
         .await
     } else if matches!(decision, "approve" | "reject") {
+        if u.role != "finance" {
+            return show_error(
+                &s,
+                &issued,
+                u,
+                &id,
+                "Seul le rôle Comptabilité et Finance valide cette étape.",
+            )
+            .await;
+        }
         flow_ui::call_flow(
             &s,
             "/v1/commands",
@@ -458,7 +478,7 @@ async fn detail_html(
 <h2>Lecture</h2><pre>{}</pre>\
 <p>Montant lu en centimes : {}</p>\
 <p>Rapprochement : {}</p>\
-<h2>Anomalies</h2>{}<h2>Texte reçu</h2><pre>{}</pre>\
+<h2>Anomalies</h2>{}{}<h2>Texte reçu</h2><pre>{}</pre>\
 {forms}<p><a href=\"/finance\">Retour</a></p></div></article>",
             ui::esc(&doc_id),
             ui::esc(&kind),
@@ -472,6 +492,7 @@ async fn detail_html(
                     .unwrap_or("pas encore rapproché")
             ),
             anomalies,
+            crate::screens_ui::why_from_value(&ctx),
             ui::esc(&source),
         )));
     }
@@ -531,7 +552,7 @@ fn action_forms(csrf: &str, id: &str, step: &str, role: &str, ctx: &Value) -> St
         "finance_review" | "finance_amount" | "first_approval" | "second_approval"
     );
     let mut out = String::new();
-    if human {
+    if human && role == "finance" {
         out.push_str(&format!(
             "<form class=\"form\" method=\"post\" action=\"/finance/{id}\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
@@ -541,6 +562,8 @@ fn action_forms(csrf: &str, id: &str, step: &str, role: &str, ctx: &Value) -> St
             id = ui::esc(id),
             csrf = ui::esc(csrf),
         ));
+    } else if human {
+        out.push_str("<p>Seul le rôle Comptabilité et Finance valide cette étape. L'administrateur peut saisir le montant initial, pas l'approuver.</p>");
     }
     if step == "finance_amount" && (role == "finance" || role == "admin") {
         let read = ctx["extracted_amount_minor"]

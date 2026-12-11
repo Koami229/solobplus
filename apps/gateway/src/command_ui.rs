@@ -143,6 +143,28 @@ async fn centre(
         .fetch_one(&mut *tx)
         .await
         .unwrap_or(0);
+    let duration: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(duration_ms), 0) FROM ai_calls")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap_or(0);
+    let recent = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT definition_key, current_step, status FROM workflow_runs ORDER BY updated_at DESC LIMIT 15",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap_or_default();
+    let mut timeline = String::new();
+    if recent.is_empty() {
+        timeline.push_str("<p>Aucune exécution.</p>");
+    }
+    for (key, step, status) in recent {
+        timeline.push_str(&format!(
+            "<li>{} — {} — {}</li>",
+            ui::esc(&key),
+            ui::esc(&step),
+            ui::esc(&status)
+        ));
+    }
     let mut failed = String::new();
     if role == "admin" {
         let rows = sqlx::query("SELECT id, step, COALESCE(last_error,'') AS last_error FROM step_jobs WHERE status='dead' ORDER BY updated_at DESC LIMIT 20")
@@ -169,10 +191,13 @@ async fn centre(
     Ok(format!(
         "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Plateforme</p><h1>Centre de commande</h1>{err}\
 <p>Exécutions : <strong>{runs}</strong>.</p>\
-<p>Étapes en échec : <strong>{dead}</strong>.</p>\
-<p>Appels d'écriture : <strong>{calls}</strong>.</p>\
+<h2>Chronologie</h2><ul>{timeline}</ul>\
+<p>Étapes en échec : <strong>{dead}</strong>. Seul un administrateur peut les relancer. Relancer ne valide aucun montant.</p>\
 {failed}\
-<p class=\"note\">Les métriques brutes sont sur le service flow, chemin /metrics. Cette page ne montre pas le contenu des dossiers. Seul un administrateur relance une étape en échec. Aucun message retenu n'est envoyé.</p></div></article>"
+<p>Appels d'écriture : <strong>{calls}</strong>. Durée cumulée enregistrée : <strong>{duration}</strong> ms.</p>\
+<p>Aucun coût n'est enregistré. Aucun prix n'est affiché.</p>\
+<p class=\"note\">Cette page ne montre pas le contenu des dossiers. Aucun message retenu n'est envoyé.</p>\
+<p><a href=\"/flux\">Boîte d'approbation</a></p></div></article>"
     ))
 }
 

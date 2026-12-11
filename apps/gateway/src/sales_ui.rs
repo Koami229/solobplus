@@ -612,7 +612,7 @@ fn detail(csrf: &str, row: &Row, role: &str, err: Option<&str>) -> String {
     format!(
         "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Ventes</p><h1>{}</h1>{err}\
 <p>Étape : <strong>{}</strong>. Complétude du formulaire : {} / 100. Score de qualification : {}.</p>\
-<p>{}</p><p>Questions : {}</p><pre>{}</pre>{form}\
+<p>{}</p><p>Questions : {}</p><pre>{}</pre>{form}{}\
 <p><a href=\"/ventes\">Retour</a></p></div></article>",
         ui::esc(&row.name),
         ui::esc(&row.step),
@@ -620,7 +620,8 @@ fn detail(csrf: &str, row: &Row, role: &str, err: Option<&str>) -> String {
         row.context.get("qualification_score").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_else(|| "—".into()),
         ui::esc(research),
         ui::esc(&row.questions),
-        ui::esc(&row.draft)
+        ui::esc(&row.draft),
+        crate::screens_ui::why_from_value(&row.context)
     )
 }
 
