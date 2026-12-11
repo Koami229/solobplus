@@ -234,8 +234,21 @@ def test_metrics_expose_counts_without_dossier_text(db_url):
     assert res.status_code == 200
     assert "solob_flow_up 1" in res.text
     assert "solob_step_jobs_dead" in res.text
+    assert "solob_step_jobs_pending" in res.text
+    assert "solob_human_wait_oldest_seconds" in res.text
     assert "solob_ai_calls" in res.text
+    assert "solob_ai_duration_ms" in res.text
+    assert "solob_ai_cost" not in res.text
     assert "@" not in res.text
+    live = client.get("/healthz")
+    assert live.status_code == 200 and live.json()["check"] == "live"
+    ready = client.get("/readyz")
+    assert ready.status_code == 200 and ready.json()["service"] == "solob-flow"
+    echoed = client.get("/healthz", headers={"x-solob-request-id": "abcdef0123456789"})
+    assert echoed.headers["x-solob-request-id"] == "abcdef0123456789"
+    ignored = client.get("/healthz", headers={"x-solob-request-id": "secret-looking-value-should-not-pass"})
+    assert ignored.headers["x-solob-request-id"] != "secret-looking-value-should-not-pass"
+    assert len(ignored.headers["x-solob-request-id"]) == 16
 
 
 def test_http_requires_the_service_secret_and_start_is_idempotent(db_url):

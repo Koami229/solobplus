@@ -13,6 +13,8 @@ SCHOOL_ROLES = {"student", "teacher", "admin"}
 
 from .errors import AppError
 from . import routes, db, wave3
+from .observe import accept_request_id, log_http, ms_since
+import time
 ALL_ROLES = SCHOOL_ROLES | {"contributor", "operator", "reviewer", "org_client"}
 
 class Actor(BaseModel):
@@ -60,6 +62,15 @@ def create_app(database_url: Optional[str] = None, service_secret: Optional[str]
     secret = service_secret if service_secret is not None else config.service_secret_from_env()
     app = FastAPI(title="solob-school", docs_url=None, redoc_url=None, openapi_url=None)
 
+    @app.middleware("http")
+    async def _correlate(request: Request, call_next):
+        rid = accept_request_id(request.headers.get("x-solob-request-id"))
+        started = time.perf_counter()
+        response = await call_next(request)
+        response.headers["x-solob-request-id"] = rid
+        log_http(rid, request.method, request.url.path, response.status_code, ms_since(started))
+        return response
+
     @app.exception_handler(AppError)
     async def _app_error(_: Request, e: AppError):
         return JSONResponse({"ok": False, "error": {"code": e.code, "message": e.message}}, status_code=e.status)
@@ -95,6 +106,31 @@ def create_app(database_url: Optional[str] = None, service_secret: Optional[str]
     @app.get("/health")
     def health():
         return {"ok": True, "service": "school-python"}
+
+    @app.get("/healthz")
+    def healthz():
+        return {"ok": True, "service": "school-python", "check": "live"}
+
+    @app.get("/readyz")
+    def readyz():
+        try:
+            with conn() as c:
+                c.execute("SELECT 1")
+        except Exception:
+            return JSONResponse({"ok": False, "service": "school-python", "check": "ready", "database": "down"}, status_code=503)
+        return {"ok": True, "service": "school-python", "check": "ready", "database": "up"}
+
+    @app.get("/metrics")
+    def metrics():
+        database = "1"
+        try:
+            with conn() as c:
+                c.execute("SELECT 1")
+        except Exception:
+            database = "0"
+        text = f"solob_school_up 1\nsolob_school_database_up {database}\n# No cost is stored.\n"
+        from fastapi.responses import PlainTextResponse
+        return PlainTextResponse(text, media_type="text/plain; version=0.0.4")
 
     @app.get("/catalog")
     def catalog(a: Actor = Depends(actor)):

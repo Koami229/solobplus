@@ -189,6 +189,13 @@ def test_health(business):
     body = json.loads(raw)
     assert body["ok"] is True
     assert body["service"] == ("business-java" if business["impl"] == "java" else "business-python")
+    if business["impl"] != "java":
+        status, raw = call(business, "GET", "/healthz", None, None, None, secret=None)
+        assert status == 200 and json.loads(raw)["check"] == "live"
+        status, raw = call(business, "GET", "/readyz", None, None, None, secret=None)
+        assert status == 200 and json.loads(raw)["database"] == "up"
+        status, raw = call(business, "GET", "/metrics", None, None, None, secret=None)
+        assert status == 200 and "solob_business_up 1" in raw and "@" not in raw
 
 
 def test_rejects_bad_service_secret(business):

@@ -26,6 +26,14 @@ GOOD = {"country": "BJ", "curriculumId": "cur_bj_bac", "levelId": "lvl_bj_tle_cd
 
 def test_health_needs_no_secret(client):
     assert client.get("/health").json() == {"ok": True, "service": "school-python"}
+    assert client.get("/healthz").json()["check"] == "live"
+    ready = client.get("/readyz")
+    assert ready.status_code == 200 and ready.json()["database"] == "up"
+    metrics = client.get("/metrics")
+    assert metrics.status_code == 200
+    assert "solob_school_up 1" in metrics.text and "@" not in metrics.text
+    echoed = client.get("/healthz", headers={"x-solob-request-id": "abcdef0123456789"})
+    assert echoed.headers["x-solob-request-id"] == "abcdef0123456789"
 
 def test_rejects_missing_or_wrong_service_secret(client):
     assert client.get("/catalog").status_code == 401
