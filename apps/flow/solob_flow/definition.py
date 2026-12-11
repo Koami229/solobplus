@@ -108,6 +108,8 @@ def load_stored(conn, key: str, version: int) -> Definition | None:
 DEFINITIONS = load_dir()
 STAFFING = DEFINITIONS["staffing_language_mission"]
 SALES = DEFINITIONS["business_sales_quote"]
+FINANCE = DEFINITIONS["finance_document"]
+PAYOUT = DEFINITIONS["finance_payout_batch"]
 
 MAX_LANGUAGE_ATTEMPTS = 2
 

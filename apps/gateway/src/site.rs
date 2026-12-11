@@ -1117,7 +1117,7 @@ pub(crate) fn document(
 <header class=\"nav\"><a class=\"brand\" href=\"/\">SOLOB</a>{nav}{account}</header>\
 <main id=\"contenu\">{main}</main>\
 <footer class=\"foot wrap\"><div><p class=\"brand-foot\">SOLOB</p><p class=\"motto\">Chez SOLOB, tous ne forment qu'un.</p></div>\
-<nav><a href=\"/confidentialite\">Confidentialité</a><a href=\"/staffing/suivi\">Suivi de candidature</a><a href=\"/staffing/approbations\">Approbations</a><a href=\"/school\">School</a><a href=\"/business\">Espace Business</a><a href=\"/login\">Connexion</a></nav></footer>\
+<nav><a href=\"/confidentialite\">Confidentialité</a><a href=\"/staffing/suivi\">Suivi de candidature</a><a href=\"/staffing/approbations\">Approbations</a><a href=\"/finance\">Finance</a><a href=\"/school\">School</a><a href=\"/business\">Espace Business</a><a href=\"/login\">Connexion</a></nav></footer>\
 </body></html>",
         esc(title)
     )
