@@ -85,7 +85,7 @@ async fn migrations_are_idempotent() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(n, 16);
+    assert_eq!(n, 17);
 }
 
 #[tokio::test]

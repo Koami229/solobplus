@@ -1,0 +1,57 @@
+key: support_ticket
+version: 1
+start: intake
+steps:
+  - key: intake
+    type: action
+    kind: system
+    handler: support_intake
+    to: triage
+  - key: triage
+    type: ia
+    kind: system
+    handler: support_triage
+    to: investigate
+  - key: investigate
+    type: action
+    kind: system
+    handler: support_investigate
+    to: propose
+  - key: propose
+    type: ia
+    kind: system
+    handler: support_propose
+    to: risk
+  - key: risk
+    type: regle
+    kind: system
+    handler: support_risk
+    transitions:
+      - {to: finance_amount, when: ticket_needs_finance}
+      - {to: reply_review}
+  - key: finance_amount
+    type: humain
+    kind: human
+    transitions:
+      - {to: reply_review, when: ticket_amount_ready}
+      - {to: close_refused, when: rejected}
+  - key: reply_review
+    type: humain
+    kind: human
+    transitions:
+      - {to: hold_reply, when: reply_ready}
+      - {to: close_refused, when: rejected}
+  - key: hold_reply
+    type: action
+    kind: system
+    handler: support_hold_reply
+    to: resolved
+  - key: close_refused
+    type: action
+    kind: system
+    handler: support_close_refused
+    to: refused
+  - key: resolved
+    kind: terminal
+  - key: refused
+    kind: terminal

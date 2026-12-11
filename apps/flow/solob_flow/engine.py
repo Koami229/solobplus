@@ -53,6 +53,12 @@ RULES = (
     ("receivable_approved", 1, "Facture client : montant en USD approuvé par une personne autre que le demandeur. Aucun seuil."),
     ("first_batch_ready", 1, "Un premier validateur, distinct du demandeur, approuve le lot simulé."),
     ("second_batch_ready", 1, "Un second validateur, distinct du premier et du demandeur, approuve le lot simulé."),
+    ("ticket_needs_finance", 1, "Le ticket cite un paiement. La comptabilité valide le montant. Aucun seuil."),
+    ("ticket_amount_ready", 1, "Le montant cité du ticket est en USD et une personne autre que le demandeur l'approuve."),
+    ("reply_ready", 1, "Une personne autre que le demandeur valide la réponse. Aucun message n'est envoyé."),
+    ("purchase_amount_ready", 1, "Le montant cité de l'achat est en USD et une personne autre que le demandeur l'approuve. Aucun seuil."),
+    ("purchase_late", 1, "La date de livraison citée est déjà dépassée. Aucun délai de relance n'est inventé."),
+    ("delay_acknowledged", 1, "Une personne autre que le demandeur constate le retard. Aucun message n'est envoyé."),
 )
 
 
@@ -171,6 +177,31 @@ def guard(name: str, ctx: dict, decision: str | None = None, reason: str | None 
             and ctx.get("second_approver") != ctx.get("opened_by")
             and ctx.get("second_approver") != ctx.get("first_approver")
         )
+    if name == "ticket_needs_finance":
+        return ctx.get("risk") == "money"
+    if name == "ticket_amount_ready":
+        return _finance_amount(ctx, decision) and _not_submitter(ctx, "finance_approved_by") and _anomalies_ack(ctx, reason)
+    if name == "reply_ready":
+        ready = (
+            decision == "approve"
+            and bool(ctx.get("reviewed_by"))
+            and ctx.get("reviewed_by") != ctx.get("submitted_by")
+            and bool(str(ctx.get("draft_text") or "").strip())
+        )
+        if ctx.get("risk") == "high" and not (reason and str(reason).strip()):
+            return False
+        return ready
+    if name == "purchase_amount_ready":
+        return _finance_amount(ctx, decision) and _not_submitter(ctx, "finance_approved_by") and _anomalies_ack(ctx, reason)
+    if name == "purchase_late":
+        return bool(ctx.get("late"))
+    if name == "delay_acknowledged":
+        return (
+            decision == "approve"
+            and bool(reason and str(reason).strip())
+            and bool(ctx.get("reviewed_by"))
+            and ctx.get("reviewed_by") != ctx.get("submitted_by")
+        )
     raise FlowError(500, "UNKNOWN_GUARD", f"Garde inconnue : {name}")
 
 
@@ -277,8 +308,20 @@ def decide(defn: Definition, inst: Instance, decision: str, reason: str, extra: 
             raise FlowError(409, "REVIEW_REQUIRED", "Cette pièce ne peut pas avancer ainsi.")
         if decision == "approve" and step.key == "finance_amount" and ctx.get("finance_approved_by") == ctx.get("submitted_by"):
             raise FlowError(403, "SELF_APPROVAL_FORBIDDEN", "Le demandeur ne valide pas son propre dossier.")
+        if decision == "approve" and step.key == "finance_amount" and ctx.get("domain") in ("support", "purchase") and ctx.get("anomaly_codes") and not (reason and str(reason).strip()):
+            raise FlowError(400, "ANOMALY_ACK", "Une anomalie est signalée. Indiquez le motif de la validation.")
         if decision == "approve" and step.key == "finance_amount":
             raise FlowError(409, "AMOUNT_REQUIRED", "Le montant en dollars doit être saisi avant l'approbation de la comptabilité.")
+        if decision == "approve" and step.key == "reply_review":
+            if ctx.get("reviewed_by") == ctx.get("submitted_by"):
+                raise FlowError(403, "SELF_APPROVAL_FORBIDDEN", "Le demandeur ne valide pas son propre ticket.")
+            if ctx.get("risk") == "high" and not (reason and str(reason).strip()):
+                raise FlowError(400, "REASON_REQUIRED", "Le risque élevé demande un motif. Aucun message n'est envoyé.")
+            raise FlowError(409, "DRAFT_REQUIRED", "La réponse proposée doit être relue. Aucun message n'est envoyé.")
+        if decision == "approve" and step.key == "delay_review":
+            if ctx.get("reviewed_by") == ctx.get("submitted_by"):
+                raise FlowError(403, "SELF_APPROVAL_FORBIDDEN", "Le demandeur ne constate pas son propre retard.")
+            raise FlowError(400, "REASON_REQUIRED", "Indiquez le constat de retard. Aucun message n'est envoyé.")
         if decision == "approve" and step.key == "first_approval":
             if ctx.get("first_approver") == ctx.get("opened_by"):
                 raise FlowError(403, "SELF_APPROVAL_FORBIDDEN", "Le demandeur ne valide pas son propre lot.")
