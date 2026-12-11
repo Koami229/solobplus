@@ -56,6 +56,10 @@ The engine lives in `apps/flow` (`solob_flow`).
 
 `purchase_request` (version 1) reads a pasted request. Suppliers and quotes are only the labeled lines. The code ranks conforming quotes by the cited amount; the explanation does not reorder them. Finance approves that cited amount. A purchase order is recorded for a later invoice match. If the cited delivery date is already past, a person acknowledges the delay. `purchasing.reminder.days` and `purchasing.budget.default_usd` stay empty. Nothing is sent. The pages are `/support` and `/achats`.
 
+### Screens
+
+`/flux` lists every dossier waiting for a person, across Staffing, Sales, Finance, Support and Purchasing. A finance step is labelled for Comptabilité et Finance. The administrator can type an initial amount and cannot approve it. `/flux/domaines` counts dossiers. `/flux/regles` shows the stored rules and does not edit them. Each dossier page has a « Pourquoi ? » panel taken from the notes already on the dossier. `/commande` shows a short timeline, the dead steps an administrator may retry, and the recorded AI-call duration. No cost is stored, so none is shown. `/flux/direct` is a short server-sent event with the pending counts. Nothing on these pages sends a message.
+
 Currency of record for new amounts is `amounts.currency = USD` in `flow_config`. Further USD threshold keys exist and are NULL. They are not consulted.
 
 `audit_events` and `step_runs` are append-only. A trigger refuses UPDATE, DELETE, and TRUNCATE, including for the table owner. `solob_app` and `solob_worker` can insert and read those tables; they cannot change or remove a row. Amount changes, human decisions, and status changes store `before_state` and `after_state`. Other audit rows leave those columns empty.

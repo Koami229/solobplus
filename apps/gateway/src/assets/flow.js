@@ -18,7 +18,16 @@
   }
 
   var inbox = document.getElementById("flow-inbox");
-  if (inbox) {
+  if (inbox && window.EventSource) {
+    var source = new EventSource("/flux/direct");
+    source.onmessage = function (ev) {
+      try {
+        var d = JSON.parse(ev.data);
+        var count = document.getElementById("flux-all") ? d.pending : d.staffing;
+        if (typeof count === "number") text("flow-inbox-count", String(count));
+      } catch (e) {}
+    };
+  } else if (inbox) {
     var pollInbox = function () {
       fetch("/staffing/approbations.json", { credentials: "same-origin", headers: { accept: "application/json" } })
         .then(function (r) { return r.ok ? r.json() : null; })
