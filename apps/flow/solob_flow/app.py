@@ -8,7 +8,7 @@ from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from .config import resolve_service_secret, service_secret_from_env
+from .config import service_secret_from_env
 from .errors import FlowError
 from .access import GENERIC_REQUEST, redeem_code, request_code
 from .mailer import mailer_from_env

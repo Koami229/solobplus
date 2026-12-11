@@ -12,11 +12,11 @@ jobs:
   # The archived Next.js jobs were removed: the approved architecture keeps that tree out of CI.
   # ---------------- Polyglot stack (rewrite/polyglot) ----------------
   gateway-rust:
-    name: Gateway (Rust) vs PostgreSQL 16
+    name: Gateway (Rust) vs PostgreSQL 17
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17
         env: {POSTGRES_USER: solob_ci, POSTGRES_PASSWORD: solob_ci_only_password, POSTGRES_DB: solob_ci}
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U solob_ci" --health-interval 5s --health-timeout 5s --health-retries 10
@@ -28,15 +28,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with: {workspaces: apps/gateway}
-      - run: cargo build --locked
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
   school-python:
-    name: School (Python 3.13 + C++ grader) vs PostgreSQL 16
+    name: School (Python 3.13 + C++ grader) vs PostgreSQL 17
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17
         env: {POSTGRES_USER: solob_ci, POSTGRES_PASSWORD: solob_ci_only_password, POSTGRES_DB: solob_ci}
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U solob_ci" --health-interval 5s --health-timeout 5s --health-retries 10
@@ -58,11 +59,11 @@ jobs:
 
 
   business-python:
-    name: Business (Python) vs PostgreSQL 16
+    name: Business (Python) vs PostgreSQL 17
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17
         env: {POSTGRES_USER: solob_ci, POSTGRES_PASSWORD: solob_ci_only_password, POSTGRES_DB: solob_ci}
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U solob_ci" --health-interval 5s --health-timeout 5s --health-retries 10
@@ -127,11 +128,11 @@ jobs:
         run: docker compose --env-file .env down -v
 
   flow-python:
-    name: SOLOB Flow (Python) vs PostgreSQL 16 + School grader
+    name: SOLOB Flow (Python) vs PostgreSQL 17 + School grader
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17
         env: {POSTGRES_USER: solob_ci, POSTGRES_PASSWORD: solob_ci_only_password, POSTGRES_DB: solob_ci}
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U solob_ci" --health-interval 5s --health-timeout 5s --health-retries 10
@@ -150,11 +151,11 @@ jobs:
 
 
   solob-ai:
-    name: SOLOB AI (Python, CPU) vs PostgreSQL 16
+    name: SOLOB AI (Python, CPU) vs PostgreSQL 17
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17
         env: {POSTGRES_USER: solob_ci, POSTGRES_PASSWORD: solob_ci_only_password, POSTGRES_DB: solob_ci}
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U solob_ci" --health-interval 5s --health-timeout 5s --health-retries 10
@@ -200,3 +201,89 @@ jobs:
           from solob_school import local_provider as l; r=l.generate('Bonjour le Bénin'); print(r)
           assert r and r['model'].startswith('solob-local:') and r['completion_tokens']>=0"
           cat "$RUNNER_TEMP/sl.log"; ! grep -q 'Bonjour' "$RUNNER_TEMP/sl.log"
+
+  python-lint:
+    name: ruff and workflow YAML
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - run: pip install 'ruff==0.17.7' pyyaml
+      - name: ruff (F and E9)
+        run: ruff check apps/flow apps/school apps/business-python apps/grading
+      - name: Workflow YAML parses
+        run: python -c "import pathlib, yaml; paths=list(pathlib.Path('workflows').glob('*.yaml')); assert paths; [yaml.safe_load(p.read_text()) for p in paths]; print(len(paths), 'workflow files')"
+
+  migrations:
+    name: Migrations up/down and forced row security (PostgreSQL 17)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: {POSTGRES_USER: solob_ci, POSTGRES_PASSWORD: solob_ci_only_password, POSTGRES_DB: solob_ci}
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U solob_ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://solob_ci:solob_ci_only_password@localhost:5432/solob_ci
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
+      - name: Apply every forward migration
+        run: |
+          for f in $(ls db/migrations/0*.sql | sort); do echo "up $f"; psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$f"; done
+      - name: Roles exist and row security is forced
+        run: |
+          roles=$(psql "$DATABASE_URL" -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN ('solob_app','solob_worker','solob_migrator','solob_readonly')")
+          test "$roles" = "4"
+          for table in workflow_runs business_projects finance_documents human_tasks step_jobs; do
+            forced=$(psql "$DATABASE_URL" -Atc "SELECT relforcerowsecurity FROM pg_class WHERE relname='${table}'")
+            echo "$table forced=$forced"
+            test "$forced" = "t"
+          done
+      - name: Roll back migration 025
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f db/migrations/down/025_org_isolation.sql
+      - name: 025 no longer forces row security on the finance documents
+        run: |
+          forced=$(psql "$DATABASE_URL" -Atc "SELECT relforcerowsecurity FROM pg_class WHERE relname='finance_documents'")
+          test "$forced" = "f"
+          runs=$(psql "$DATABASE_URL" -Atc "SELECT relforcerowsecurity FROM pg_class WHERE relname='workflow_runs'")
+          test "$runs" = "t"
+      - name: Apply 025 again
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f db/migrations/025_org_isolation.sql
+      - name: Finance documents are forced again
+        run: |
+          forced=$(psql "$DATABASE_URL" -Atc "SELECT relforcerowsecurity FROM pg_class WHERE relname='finance_documents'")
+          test "$forced" = "t"
+
+  grading:
+    name: C++ grader tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake g++
+      - name: Build and run the grader tests
+        run: |
+          cmake -S apps/grading -B apps/grading/build
+          cmake --build apps/grading/build
+          ctest --test-dir apps/grading/build --output-on-failure
+
+  supply:
+    name: Dependency and secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: No committed private key or live cloud token
+        run: python3 scripts/scan_secrets.py
+      - name: Python requirements
+        run: |
+          pip install pip-audit
+          pip-audit -r apps/flow/requirements.txt -r apps/school/requirements.txt -r apps/business-python/requirements.txt
+      - name: Rust gateway advisories
+        working-directory: apps/gateway
+        run: |
+          cargo install cargo-audit --version 0.23.0 --locked
+          cargo audit
