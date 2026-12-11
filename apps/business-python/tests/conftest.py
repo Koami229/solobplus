@@ -25,6 +25,7 @@ MIGRATIONS = [
     ROOT / "db/migrations/016_org_rls_roles.sql",
     ROOT / "db/migrations/017_ai_calls.sql",
     ROOT / "db/migrations/018_force_rls_runtime_roles.sql",
+    ROOT / "db/migrations/019_flow_amount_revisions.sql",
 ]
 
 

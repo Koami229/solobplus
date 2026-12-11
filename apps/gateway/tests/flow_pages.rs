@@ -133,3 +133,81 @@ async fn thresholds_stay_unset_and_pages_keep_a_strict_csp() {
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert!(body.contains("démarré"), "{body}");
 }
+
+async fn login(r: &Router, pool: &PgPool, email: &str, role: &str) -> String {
+    let (st, body, _) = send(r, Request::post("/api/auth").header("host", "app.test").header("content-type", "application/json")
+        .body(Body::from(json!({"action":"register","email":email,"password":"Password123!","fullName":"Montant","role":"student"}).to_string())).unwrap()).await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    sqlx::query("UPDATE users SET role=$1, pillar='core' WHERE email=$2").bind(role).bind(email).execute(pool).await.unwrap();
+    let res = r.clone().oneshot(Request::post("/api/auth").header("host", "app.test").header("content-type", "application/json")
+        .body(Body::from(json!({"action":"login","email":email,"password":"Password123!"}).to_string())).unwrap()).await.unwrap();
+    let cookies: Vec<String> = res.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string()).collect();
+    let s = cookies.iter().find_map(|c| c.strip_prefix("solob_session=")).unwrap();
+    let c = cookies.iter().find_map(|c| c.strip_prefix("solob_csrf=")).unwrap();
+    format!("solob_session={s}; solob_csrf={c}")
+}
+
+#[tokio::test]
+async fn finance_sees_modify_amount_and_admin_does_not() {
+    let Some(pool) = fresh_db().await else { return };
+    sqlx::raw_sql(
+        "INSERT INTO public_inquiries (id, kind, service, full_name, email, organization, availability, skills, languages, message)
+         VALUES ('inq_amt_done','talent','staffing','Kofi Done','kofi.done@example.org','Cotonou','plein','Relecture','fon','Dossier affecté.'),
+                ('inq_amt_fin','talent','staffing','Ama Fin','ama.fin@example.org','Cotonou','plein','Relecture','fon','Dossier comptable.'),
+                ('inq_sale_wait','quote','studio','Awa Send','awa.send@example.org','','','','fon','Demande avant envoi.'),
+                ('inq_sale_fin','quote','studio','Awa Fin','awa.fin@example.org','','','','fon','Demande au montant.');
+         INSERT INTO workflow_runs (id, definition_key, definition_version, subject_type, subject_id, status, current_step, context, idempotency_key)
+         VALUES ('flw_amt_done','staffing_language_mission',2,'public_inquiry','inq_amt_done','completed','done',
+                 '{\"amount_minor\":1500,\"currency\":\"USD\"}','inquiry:inq_amt_done'),
+                ('flw_amt_fin','staffing_language_mission',2,'public_inquiry','inq_amt_fin','waiting_human','finance_amount',
+                 '{\"amount_minor\":1500,\"currency\":\"USD\"}','inquiry:inq_amt_fin'),
+                ('flw_sale_wait','business_sales_quote',1,'public_inquiry','inq_sale_wait','waiting_human','await_send',
+                 '{\"amount_minor\":2500,\"currency\":\"USD\"}','quote:inq_sale_wait'),
+                ('flw_sale_fin','business_sales_quote',1,'public_inquiry','inq_sale_fin','waiting_human','finance_amount',
+                 '{\"amount_minor\":2500,\"currency\":\"USD\"}','quote:inq_sale_fin');",
+    ).execute(&pool).await.unwrap();
+    let r = router(&pool);
+    let finance = login(&r, &pool, "finance.ui.modify@example.org", "finance").await;
+    let admin = login(&r, &pool, "admin.ui.modify@example.org", "admin").await;
+
+    let (st, inbox, _) = send(&r, Request::get("/staffing/approbations").header("host", "app.test").header("cookie", &finance).body(Body::empty()).unwrap()).await;
+    assert_eq!(st, StatusCode::OK, "{inbox}");
+    assert!(inbox.contains("Modifier le montant"), "{inbox}");
+    assert!(inbox.contains("Motif de la modification"), "{inbox}");
+    assert!(!inbox.contains("pas tranché"), "{inbox}");
+    let (st, admin_inbox, _) = send(&r, Request::get("/staffing/approbations").header("host", "app.test").header("cookie", &admin).body(Body::empty()).unwrap()).await;
+    assert_eq!(st, StatusCode::OK, "{admin_inbox}");
+    assert!(admin_inbox.contains("Enregistrer le montant"), "{admin_inbox}");
+    assert!(!admin_inbox.contains("Modifier le montant"), "{admin_inbox}");
+    assert!(!admin_inbox.contains("pas tranché"), "{admin_inbox}");
+    assert!(admin_inbox.contains("Après approbation, seule la comptabilité peut le modifier"), "{admin_inbox}");
+
+    let (st, sale, _) = send(&r, Request::get("/ventes/flw_sale_wait").header("host", "app.test").header("cookie", &finance).body(Body::empty()).unwrap()).await;
+    assert_eq!(st, StatusCode::OK, "{sale}");
+    assert!(sale.contains("Modifier le montant"), "{sale}");
+    assert!(!sale.contains("Marquer comme envoyé"), "{sale}");
+    assert!(!sale.contains("pas tranché"), "{sale}");
+    let (st, admin_sale, _) = send(&r, Request::get("/ventes/flw_sale_fin").header("host", "app.test").header("cookie", &admin).body(Body::empty()).unwrap()).await;
+    assert_eq!(st, StatusCode::OK, "{admin_sale}");
+    assert!(admin_sale.contains("Enregistrer le montant"), "{admin_sale}");
+    assert!(!admin_sale.contains("Modifier le montant"), "{admin_sale}");
+    assert!(!admin_sale.contains("pas tranché"), "{admin_sale}");
+
+    let csrf = finance.split("solob_csrf=").nth(1).unwrap();
+    let (st, missing_reason, _) = send(&r, Request::post("/staffing/approbations/flw_amt_done/decision").header("host", "app.test").header("cookie", &finance)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(format!("csrf={csrf}&decision=modify_amount&amount_cents=1800&reason=&idempotency_key=mod1"))).unwrap()).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{missing_reason}");
+    assert!(missing_reason.contains("motif"), "{missing_reason}");
+    let admin_csrf = admin.split("solob_csrf=").nth(1).unwrap();
+    let (st, denied, _) = send(&r, Request::post("/staffing/approbations/flw_amt_done/decision").header("host", "app.test").header("cookie", &admin)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(format!("csrf={admin_csrf}&decision=modify_amount&amount_cents=1800&reason=Interdit&idempotency_key=mod2"))).unwrap()).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{denied}");
+    assert!(denied.contains("Seul le rôle Comptabilité et Finance peut modifier un montant."), "{denied}");
+    let (st, called, _) = send(&r, Request::post("/ventes/flw_sale_wait").header("host", "app.test").header("cookie", &finance)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(format!("csrf={csrf}&decision=modify_amount&amount_cents=2700&reason=Ajustement%20avant%20envoi"))).unwrap()).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{called}");
+    assert!(called.contains("démarré"), "{called}");
+}

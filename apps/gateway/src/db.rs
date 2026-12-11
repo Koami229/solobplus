@@ -14,12 +14,15 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("016_org_rls_roles.sql", include_str!("../../../db/migrations/016_org_rls_roles.sql")),
     ("017_ai_calls.sql", include_str!("../../../db/migrations/017_ai_calls.sql")),
     ("018_force_rls_runtime_roles.sql", include_str!("../../../db/migrations/018_force_rls_runtime_roles.sql")),
+    ("019_flow_amount_revisions.sql", include_str!("../../../db/migrations/019_flow_amount_revisions.sql")),
 ];
 
 async fn migrator(conn: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
     let ready: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_migrator')")
         .fetch_one(&mut *conn).await.unwrap_or(false);
     if !ready { return Ok(()); }
+    // PostgreSQL 15+ does not grant CREATE on schema public. Later migrations run as this role.
+    sqlx::query("GRANT USAGE, CREATE ON SCHEMA public TO solob_migrator").execute(&mut *conn).await?;
     sqlx::query("SET ROLE solob_migrator").execute(&mut *conn).await?;
     sqlx::query("SELECT set_config('app.staff', '1', false)").execute(&mut *conn).await?;
     Ok(())
