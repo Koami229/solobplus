@@ -122,6 +122,11 @@ def create_app(database_url: Optional[str] = None, service_secret: Optional[str]
                            (body.levelId, body.primarySubjectId, body.curriculumId)).fetchone()
             if not ok:
                 raise AppError(400, "INVALID_PROFILE_SELECTION", "Level and subject must belong to the selected curriculum.")
+            previous = c.execute(
+                """SELECT country, curriculum_id, level_id, primary_subject_id, institution_name, learning_goals
+                   FROM academic_profiles WHERE user_id=%s""",
+                (a.id,),
+            ).fetchone()
             # Atomic upsert (TS did SELECT-then-INSERT, racy).
             row = c.execute("""INSERT INTO academic_profiles (id,user_id,profile_type,country,curriculum_id,level_id,primary_subject_id,institution_name,learning_goals)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
@@ -136,10 +141,23 @@ def create_app(database_url: Optional[str] = None, service_secret: Optional[str]
                 VALUES (%s,%s,'PROFILE_CONFIGURED',%s,%s,%s,120,5,%s::jsonb)""",
                 (new_id("act"), a.id, body.primarySubjectId, pid, f"Academic profile configured ({cur['name']})",
                  json.dumps({"curriculumVerified": cur["verified"], "profileType": profile_type})))
-            c.execute("""INSERT INTO audit_events (id,actor_user_id,actor_role,pillar,action,target_type,target_id,status,redacted_metadata_json)
-                VALUES (%s,%s,%s,'school','ACADEMIC_PROFILE_SAVED','ACADEMIC_PROFILE',%s,'SUCCESS',%s::jsonb)""",
+            after_profile = {
+                "country": body.country.strip(), "curriculumId": body.curriculumId, "levelId": body.levelId,
+                "primarySubjectId": body.primarySubjectId,
+                "institutionName": (body.institutionName or "").strip() or None,
+                "learningGoals": (body.learningGoals or "").strip() or None,
+            }
+            before_profile = None if previous is None else {
+                "country": previous["country"], "curriculumId": previous["curriculum_id"],
+                "levelId": previous["level_id"], "primarySubjectId": previous["primary_subject_id"],
+                "institutionName": previous["institution_name"], "learningGoals": previous["learning_goals"],
+            }
+            c.execute("""INSERT INTO audit_events
+                (id,actor_user_id,actor_role,pillar,action,target_type,target_id,status,redacted_metadata_json,before_state,after_state)
+                VALUES (%s,%s,%s,'school','ACADEMIC_PROFILE_SAVED','ACADEMIC_PROFILE',%s,'SUCCESS',%s::jsonb,%s::jsonb,%s::jsonb)""",
                 (new_id("aud"), a.id, a.role, pid, json.dumps({"curriculumId": body.curriculumId, "levelId": body.levelId,
-                                                               "primarySubjectId": body.primarySubjectId})))
+                                                               "primarySubjectId": body.primarySubjectId}),
+                 None if before_profile is None else json.dumps(before_profile), json.dumps(after_profile)))
             saved = c.execute("""SELECT ap.id, ap.profile_type, ap.country, ap.curriculum_id, ap.level_id, ap.primary_subject_id,
                 ap.institution_name, ap.learning_goals, c.name AS curriculum_name, c.verified AS curriculum_verified
                 FROM academic_profiles ap LEFT JOIN academic_curricula c ON c.id=ap.curriculum_id WHERE ap.id=%s""", (pid,)).fetchone()

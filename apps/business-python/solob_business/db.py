@@ -118,12 +118,14 @@ def one(conn, sql, *args):
     return found[0] if found else None
 
 
-def audit(conn, actor, action, target_type, target_id, status, meta):
+def audit(conn, actor, action, target_type, target_id, status, meta, before=None, after=None):
     exec_(
         conn,
-        """INSERT INTO audit_events (id,actor_user_id,actor_role,pillar,action,target_type,target_id,status,redacted_metadata_json)
-           VALUES (%s,%s,%s,'business',%s,%s,%s,%s,%s::jsonb)""",
+        """INSERT INTO audit_events
+           (id,actor_user_id,actor_role,pillar,action,target_type,target_id,status,redacted_metadata_json,before_state,after_state)
+           VALUES (%s,%s,%s,'business',%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s::jsonb)""",
         new_id("aud"), actor.id, actor.role, action, target_type, target_id, status, Json(meta or {}),
+        None if before is None else Json(before), None if after is None else Json(after),
     )
 
 

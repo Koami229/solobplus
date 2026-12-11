@@ -34,7 +34,7 @@ L'IA propose, les règles décident, l'humain valide. SOLOB devient la plateform
 | grading-cpp | C++20 | 78 lignes | Bibliothèque de notation | Porter en Python |
 | solob-ai | Python · PyTorch CPU | 2 486 lignes | Corpus langues africaines, tokeniseur, entraînement, évaluation | Garder hors démo |
 | solob-local-rs | Rust · candle | 271 lignes | Serveur d'inférence du modèle SOLOB (petit modèle, réponses marquées expérimentales) | Fournisseur optionnel |
-| db/migrations | SQL PostgreSQL 16 | 12 migrations | 30 tables, RLS par espace, recherche plein texte français, consentements, historique des montants | Garder, ajouter |
+| db/migrations | SQL PostgreSQL 16 | 13 migrations | 30 tables, RLS par espace, recherche plein texte français, consentements, historique des montants, audit en ajout seul | Garder, ajouter |
 | deploy/vultr | Bash · Python | 9 scripts | Sauvegarde chiffrée, restauration testée, release, rollback, watchdog, alertes | Adapter à Vultr |
 | archive/legacy-nextjs | TypeScript | archivé | Ancienne version, encore testée dans la CI | Sortir de la CI |
 

@@ -15,6 +15,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("017_ai_calls.sql", include_str!("../../../db/migrations/017_ai_calls.sql")),
     ("018_force_rls_runtime_roles.sql", include_str!("../../../db/migrations/018_force_rls_runtime_roles.sql")),
     ("019_flow_amount_revisions.sql", include_str!("../../../db/migrations/019_flow_amount_revisions.sql")),
+    ("020_audit_append_only.sql", include_str!("../../../db/migrations/020_audit_append_only.sql")),
 ];
 
 async fn migrator(conn: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
