@@ -16,8 +16,9 @@ def test_definition_is_a_dag_covering_every_step():
     validate(STAFFING)
     assert STAFFING.start == "intake"
     assert set(STAFFING.steps) == {
-        "intake", "assign_test", "await_test", "record_result", "human_review",
-        "finance_amount", "assign_mission", "notify_rejection", "done", "rejected",
+        "intake", "draft_offer", "offer_review", "screen", "assign_test", "await_test", "record_result",
+        "test_review", "interview", "human_review", "finance_amount", "open_onboarding", "onboarding",
+        "assign_mission", "notify_rejection", "done", "vivier", "rejected",
     }
 
 
@@ -51,7 +52,7 @@ def test_finance_approval_needs_a_human_amount_and_then_assigns():
     assert caught.value.code == "AMOUNT_REQUIRED"
     ready = _inst(step="finance_amount", language_verified=True, amount_minor=1500, currency="USD")
     moved = decide(STAFFING, ready, "approve", "", {"finance_approved_by": "usr_f"})
-    assert moved.current_step == "assign_mission"
+    assert moved.current_step == "open_onboarding"
     assert moved.context["amount_minor"] == 1500
 
 
@@ -86,7 +87,7 @@ def test_system_step_without_a_coded_language_goes_to_review():
 def test_scored_step_drops_the_answers_from_context():
     inst = _inst(step="record_result", status="running", answers={"q1": "secret answer"})
     moved = after_handler(STAFFING, inst, {"_drop": ["answers"], "language_verified": True, "score_percent": 100})
-    assert moved.current_step == "human_review"
+    assert moved.current_step == "test_review"
     assert "answers" not in moved.context
     assert moved.context["language_verified"] is True
 
@@ -98,10 +99,11 @@ def test_amount_gate_is_not_used_for_decisions():
 
 def test_yaml_is_the_only_graph():
     assert list(STAFFING.steps) == [
-        "intake", "assign_test", "await_test", "record_result", "human_review",
-        "finance_amount", "assign_mission", "notify_rejection", "done", "rejected",
+        "intake", "draft_offer", "offer_review", "screen", "assign_test", "await_test", "record_result",
+        "test_review", "interview", "human_review", "finance_amount", "open_onboarding", "onboarding",
+        "assign_mission", "notify_rejection", "done", "vivier", "rejected",
     ]
-    assert STAFFING.version == 2
+    assert STAFFING.version == 3
     assert SALES.key == "business_sales_quote" and SALES.version == 1
     assert STAFFING.steps["record_result"].arch_type == "regle"
     assert STAFFING.steps["finance_amount"].arch_type == "humain"

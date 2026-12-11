@@ -71,8 +71,12 @@ def test_staffing_finance_modifies_before_and_after_assignment(db_url):
         reviewer = user(conn, "revue.modify@example.org", "reviewer", "business")
         expect("AMOUNT_WINDOW_CLOSED", lambda: modify_amount(conn, inst, 1000, "Trop tôt.", payer))
         code = conn.execute("SELECT context->>'language_code' AS c FROM workflow_runs WHERE id=%s", (inst,)).fetchone()["c"]
+        assert started["step"] == "offer_review"
+        decide_human(conn, inst, "approve", "", reviewer)
         scored = submit_test(conn, inst, token, passing(code))
-        assert scored["step"] == "human_review"
+        assert scored["step"] == "test_review"
+        decide_human(conn, inst, "approve", "", reviewer)
+        decide_human(conn, inst, "approve", "Créneau proposé par le recruteur.", reviewer)
         held = decide_human(conn, inst, "approve", "", reviewer)
         assert held["step"] == "finance_amount"
         expect(
@@ -107,7 +111,11 @@ def test_staffing_finance_modifies_before_and_after_assignment(db_url):
         assert first[0]["created_at"] is not None
         expect("AMOUNT_LOCKED", lambda: set_amount(conn, inst, 1111, boss))
 
-        decided = decide_human(conn, inst, "approve", "", payer)
+        waiting = decide_human(conn, inst, "approve", "", payer)
+        assert waiting["step"] == "onboarding"
+        decided = decide_human(conn, inst, "approve", "", reviewer, {
+            "checklist_contract": True, "checklist_consent": True, "checklist_payment": True,
+        })
         assert decided["status"] == "completed"
         assert conn.execute("SELECT amount_minor FROM business_tasks WHERE id=%s", (decided["taskId"],)).fetchone()["amount_minor"] == 1600
 
@@ -169,7 +177,11 @@ def test_staffing_finance_modifies_before_and_after_assignment(db_url):
             conn.execute("UPDATE flow_amount_revisions SET reason='écrasé' WHERE instance_id=%s", (inst,))
         assert revisions(conn, inst)[1]["reason"] == "Le besoin réel est plus long."
 
-        again = decide_human(conn, inst, "approve", "", payer)
+        again_wait = decide_human(conn, inst, "approve", "", payer)
+        assert again_wait["step"] == "onboarding"
+        again = decide_human(conn, inst, "approve", "", reviewer, {
+            "checklist_contract": True, "checklist_consent": True, "checklist_payment": True,
+        })
         assert again["status"] == "completed"
         assert again["taskId"] == decided["taskId"]
         comp = conn.execute(

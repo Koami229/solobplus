@@ -41,6 +41,11 @@ RULES = (
     ("deal_won", 1, "Le dossier est gagné avec un motif et une catégorie déjà prévue."),
     ("deal_lost", 1, "Le dossier est perdu avec un motif."),
     ("rejected", 1, "Le refus a un motif."),
+    ("offer_ready", 1, "L'offre rédigée sans tarif est approuvée par une personne."),
+    ("test_copy_reviewed", 1, "Une personne a relu la copie après la notation automatique."),
+    ("interview_ready", 1, "Une personne a indiqué le créneau. Aucun agenda n'est consulté."),
+    ("pooled", 1, "La personne est mise en vivier, avec un motif, sans affectation."),
+    ("onboarding_ready", 1, "Le contrat, le consentement et l'absence de virement sont confirmés par une personne."),
 )
 
 
@@ -123,6 +128,18 @@ def guard(name: str, ctx: dict, decision: str | None = None, reason: str | None 
         return decision == "lost" and bool(reason and str(reason).strip())
     if name == "rejected":
         return decision == "reject" and bool(reason and str(reason).strip())
+    if name == "offer_ready":
+        return decision == "approve" and bool(str(ctx.get("offer_text") or ctx.get("draft_text") or "").strip())
+    if name == "test_copy_reviewed":
+        return decision == "approve" and bool(ctx.get("language_verified"))
+    if name == "interview_ready":
+        return decision == "approve" and bool(reason and str(reason).strip())
+    if name == "pooled":
+        return decision == "pool" and bool(reason and str(reason).strip())
+    if name == "onboarding_ready":
+        return decision == "approve" and all(ctx.get(key) is True for key in (
+            "checklist_contract", "checklist_consent", "checklist_payment",
+        ))
     raise FlowError(500, "UNKNOWN_GUARD", f"Garde inconnue : {name}")
 
 
@@ -179,13 +196,19 @@ def decide(defn: Definition, inst: Instance, decision: str, reason: str, extra: 
     step = defn.step(inst.current_step)
     if step.kind != "human":
         raise FlowError(409, "NOT_WAITING_HUMAN", "Ce dossier n'est pas en attente d'une décision humaine.")
-    if decision not in ("approve", "reject", "send", "won", "lost"):
+    if decision not in ("approve", "reject", "send", "won", "lost", "pool"):
         raise FlowError(400, "UNKNOWN_DECISION", "Décision inconnue.")
     ctx = {**inst.context, **(extra or {})}
     ctx["decision"] = decision
     ctx["decision_reason"] = (reason or "").strip()
     matches = [t for t in step.transitions if t.when and guard(t.when, ctx, decision, reason)]
     if not matches:
+        if decision == "approve" and step.key == "offer_review":
+            raise FlowError(409, "DRAFT_REQUIRED", "L'offre doit être rédigée avant la validation. Aucun tarif n'est ajouté.")
+        if decision == "approve" and step.key == "interview":
+            raise FlowError(400, "REASON_REQUIRED", "Indiquez le créneau. Aucun agenda n'est relié.")
+        if decision == "approve" and step.key == "onboarding":
+            raise FlowError(409, "CHECKLIST_REQUIRED", "Confirmez le contrat, le consentement et l'absence de virement. Aucun paiement n'est lancé.")
         if decision == "approve" and step.key == "finance_amount":
             raise FlowError(409, "AMOUNT_REQUIRED", "Le montant en dollars doit être saisi avant l'approbation de la comptabilité.")
         if decision == "approve" and step.key == "proposal_review":
