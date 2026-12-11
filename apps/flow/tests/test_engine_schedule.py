@@ -23,7 +23,9 @@ def test_yaml_and_rules_are_stored_and_a_run_keeps_its_version(db_url):
             ("business_sales_quote", 1),
             ("finance_document", 1),
             ("finance_payout_batch", 1),
+            ("purchase_request", 1),
             ("staffing_language_mission", 3),
+            ("support_ticket", 1),
         ]
         body = conn.execute(
             "SELECT body FROM workflow_definitions WHERE definition_key='staffing_language_mission' AND version=3"

@@ -110,6 +110,8 @@ STAFFING = DEFINITIONS["staffing_language_mission"]
 SALES = DEFINITIONS["business_sales_quote"]
 FINANCE = DEFINITIONS["finance_document"]
 PAYOUT = DEFINITIONS["finance_payout_batch"]
+SUPPORT = DEFINITIONS["support_ticket"]
+PURCHASE = DEFINITIONS["purchase_request"]
 
 MAX_LANGUAGE_ATTEMPTS = 2
 
