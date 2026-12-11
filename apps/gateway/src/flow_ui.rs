@@ -1199,6 +1199,7 @@ fn inbox_main(csrf: &str, rows: &[FlowRow], err: Option<&str>, role: &str) -> St
 <h1>File d'approbation</h1>{err}\
 <p>En attente : <strong id=\"flow-inbox-count\">{pending}</strong>.</p>\
 <p class=\"lede\">Une affectation n'est créée que si la langue a été vérifiée, qu'une personne approuve la candidature, puis que le rôle Comptabilité et Finance approuve le montant en cents USD. Aucun seuil de montant n'est appliqué.</p>\
+<p><a href=\"/flux\">Boîte commune : Ventes, Finance, Support, Achats</a></p>\
 {cards}</div></article>"
     )
 }
@@ -1397,12 +1398,13 @@ fn detail_main(csrf: &str, row: &FlowRow, err: Option<&str>, role: &str) -> Stri
         "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Staffing</p>\
 <h1>{}</h1>{err}<p id=\"flow-live\">{}</p>\
 <p>Courriel : {}</p><p>Langues indiquées : {}</p><p>Message : {}</p>\
-{form}<p><a href=\"/staffing/approbations\">Retour à la file</a></p></div></article>",
+{form}{}<p><a href=\"/staffing/approbations\">Retour à la file</a></p></div></article>",
         ui::esc(&row.name),
         ui::esc(&summary(row)),
         ui::esc(&row.email),
         ui::esc(&row.languages),
-        ui::esc(&row.message)
+        ui::esc(&row.message),
+        crate::screens_ui::why_from_value(&row.context)
     )
 }
 

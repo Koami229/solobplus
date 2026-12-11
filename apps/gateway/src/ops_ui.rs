@@ -246,6 +246,17 @@ async fn item_post(
             )
             .await;
         };
+        if decision == "modify_amount" && u.role != "finance" {
+            return show(
+                s,
+                &issued,
+                u,
+                desk,
+                id,
+                "Seul le rôle Comptabilité et Finance modifie un montant.",
+            )
+            .await;
+        }
         let command = if decision == "modify_amount" {
             "modify_amount"
         } else {
@@ -263,6 +274,22 @@ async fn item_post(
         )
         .await
     } else if matches!(decision, "approve" | "reject") {
+        let step: Option<String> =
+            sqlx::query_scalar("SELECT current_step FROM workflow_runs WHERE id=$1")
+                .bind(&instance_id)
+                .fetch_optional(&s.pool)
+                .await?;
+        if step.as_deref() == Some("finance_amount") && u.role != "finance" {
+            return show(
+                s,
+                &issued,
+                u,
+                desk,
+                id,
+                "Seul le rôle Comptabilité et Finance valide ce montant.",
+            )
+            .await;
+        }
         flow_ui::call_flow(
             s,
             "/v1/commands",
@@ -386,8 +413,9 @@ async fn detail(
     let draft = ctx["draft_text"].as_str().unwrap_or("");
     Ok(Some(format!(
         "<article class=\"sheet\"><div class=\"wrap\"><h1>{}</h1><p>{} — {}</p>{alert}\
-<pre>{}</pre><pre>{}</pre><h2>Texte reçu</h2><pre>{}</pre>{}<p><a href=\"/{}\">Retour</a></p></div></article>",
+<pre>{}</pre><pre>{}</pre><h2>Texte reçu</h2><pre>{}</pre>{}{}<p><a href=\"/{}\">Retour</a></p></div></article>",
         ui::esc(&doc_id), ui::esc(&status), ui::esc(&step), ui::esc(note), ui::esc(draft), ui::esc(&source),
+        crate::screens_ui::why_from_value(&ctx),
         forms(csrf, desk, &doc_id, &step, role), desk.key,
     )))
 }
@@ -395,7 +423,13 @@ async fn detail(
 fn forms(csrf: &str, desk: Desk, id: &str, step: &str, role: &str) -> String {
     let human = matches!(step, "finance_amount" | "reply_review" | "delay_review");
     let mut out = String::new();
-    if human {
+    let money = step == "finance_amount";
+    let may_decide = if money {
+        role == "finance"
+    } else {
+        human && role != ""
+    };
+    if human && may_decide {
         out.push_str(&format!(
             "<form class=\"form\" method=\"post\" action=\"/{}/{id}\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
@@ -406,6 +440,8 @@ fn forms(csrf: &str, desk: Desk, id: &str, step: &str, role: &str) -> String {
             id = ui::esc(id),
             csrf = ui::esc(csrf),
         ));
+    } else if money {
+        out.push_str("<p>Seul le rôle Comptabilité et Finance valide ce montant. L'administrateur peut le saisir, pas l'approuver.</p>");
     }
     if step == "finance_amount" && (role == "finance" || role == "admin") {
         out.push_str(&format!(
