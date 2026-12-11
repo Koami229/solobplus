@@ -1,0 +1,35 @@
+key: finance_payout_batch
+version: 1
+start: open_batch
+steps:
+  - key: open_batch
+    type: action
+    kind: system
+    handler: finance_open_batch
+    to: first_approval
+  - key: first_approval
+    type: humain
+    kind: human
+    transitions:
+      - {to: second_approval, when: first_batch_ready}
+      - {to: refuse_batch, when: rejected}
+  - key: second_approval
+    type: humain
+    kind: human
+    transitions:
+      - {to: simulate_payout, when: second_batch_ready}
+      - {to: refuse_batch, when: rejected}
+  - key: simulate_payout
+    type: action
+    kind: system
+    handler: finance_simulate_payout
+    to: batch_simulated
+  - key: refuse_batch
+    type: action
+    kind: system
+    handler: finance_batch_refused
+    to: batch_refused
+  - key: batch_simulated
+    kind: terminal
+  - key: batch_refused
+    kind: terminal

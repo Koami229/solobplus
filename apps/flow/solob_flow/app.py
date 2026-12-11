@@ -12,7 +12,7 @@ from .config import resolve_service_secret, service_secret_from_env
 from .errors import FlowError
 from .access import GENERIC_REQUEST, redeem_code, request_code
 from .mailer import mailer_from_env
-from .service import apply_command, connect, start_inquiry, start_quote
+from .service import apply_command, connect, start_document, start_inquiry, start_payout, start_quote
 from . import worker
 
 REVIEW_ROLES = {"reviewer", "operator", "admin"}
@@ -30,6 +30,10 @@ class CommandIn(BaseModel):
     answers: Optional[dict] = None
     idempotencyKey: Optional[str] = None
     amountCents: Optional[int] = None
+
+
+class PayoutIn(BaseModel):
+    compensationIds: list[str] = Field(default_factory=list)
 
 
 class AccessIn(BaseModel):
@@ -73,6 +77,27 @@ def create_app(database_url: Optional[str] = None, service_secret: Optional[str]
         for row in runs:
             lines.append(f'solob_workflow_runs{{status="{row["status"]}"}} {row["n"]}')
         return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
+
+    @app.post("/v1/finance/documents/{document_id}/start")
+    def start_finance_document(document_id: str, x_solob_service_secret: str = Header(default="")):
+        authorized(x_solob_service_secret)
+        with connect(db_url) as conn:
+            return start_document(conn, document_id)
+
+    @app.post("/v1/finance/payouts/start")
+    def start_finance_payout(
+        body: PayoutIn,
+        x_solob_service_secret: str = Header(default=""),
+        x_solob_user_id: str = Header(default=""),
+        x_solob_user_role: str = Header(default=""),
+        x_solob_user_email: str = Header(default=""),
+    ):
+        authorized(x_solob_service_secret)
+        if not x_solob_user_id:
+            raise FlowError(403, "FORBIDDEN_ROLE", "Ce compte ne peut pas ouvrir un lot.")
+        actor = {"id": x_solob_user_id, "role": x_solob_user_role, "email": x_solob_user_email}
+        with connect(db_url) as conn:
+            return start_payout(conn, actor, body.compensationIds)
 
     @app.post("/v1/quotes/{inquiry_id}/start")
     def start_sales(inquiry_id: str, x_solob_service_secret: str = Header(default="")):

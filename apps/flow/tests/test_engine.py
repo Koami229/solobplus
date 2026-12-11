@@ -111,6 +111,13 @@ def test_yaml_is_the_only_graph():
     assert STAFFING.steps["done"].arch_type is None
     assert SALES.steps["draft"].arch_type == "ia"
     assert SALES.steps["qualify"].arch_type == "regle"
+    from solob_flow.definition import FINANCE, PAYOUT
+    assert FINANCE.key == "finance_document" and FINANCE.version == 1
+    assert FINANCE.steps["extract"].arch_type == "ia"
+    assert FINANCE.steps["anomalies"].arch_type == "regle"
+    assert FINANCE.steps["simulate_payment"].arch_type == "action"
+    assert PAYOUT.steps["second_approval"].arch_type == "humain"
+    assert PAYOUT.steps["batch_simulated"].arch_type is None
 
 
 def test_language_test_states_the_terms_the_grader_looks_for():
