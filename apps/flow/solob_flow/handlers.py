@@ -370,12 +370,14 @@ def assign_mission(conn, inst: Instance) -> dict:
     if not finance_row or finance_row["role"] != "finance" or not finance_row["is_active"]:
         raise FlowError(403, "FINANCE_ROLE_REQUIRED", "Seul le rôle Comptabilité et Finance peut approuver un montant.")
     org_id = "org_solob_staffing_internal"
+    from .org import bind_org
     conn.execute(
         """INSERT INTO organizations (id, owner_user_id, name, country, industry, contact_email, billing_currency, verified)
            VALUES (%s, %s, 'SOLOB Staffing', 'BJ', 'staffing', %s, 'USD', FALSE)
            ON CONFLICT (id) DO NOTHING""",
         (org_id, finance_id, approver_row["email"]),
     )
+    bind_org(conn, inst.id, org_id)
     pid = new_id("prj")
     conn.execute(
         """INSERT INTO business_projects

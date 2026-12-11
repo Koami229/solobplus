@@ -2,6 +2,7 @@
 which authenticates the user and forwards identity headers + a shared service secret."""
 from __future__ import annotations
 import hmac, json, os, secrets
+from types import SimpleNamespace
 from typing import Optional
 import psycopg
 from psycopg.rows import dict_row
@@ -14,6 +15,7 @@ SCHOOL_ROLES = {"student", "teacher", "admin"}
 from .errors import AppError
 from . import routes, db, wave3
 from .observe import accept_request_id, log_http, ms_since
+from .db import ACTOR
 import time
 ALL_ROLES = SCHOOL_ROLES | {"contributor", "operator", "reviewer", "org_client"}
 
@@ -66,7 +68,13 @@ def create_app(database_url: Optional[str] = None, service_secret: Optional[str]
     async def _correlate(request: Request, call_next):
         rid = accept_request_id(request.headers.get("x-solob-request-id"))
         started = time.perf_counter()
-        response = await call_next(request)
+        uid = request.headers.get("x-solob-user-id") or ""
+        role = request.headers.get("x-solob-user-role") or ""
+        token = ACTOR.set(SimpleNamespace(id=uid, role=role) if uid else None)
+        try:
+            response = await call_next(request)
+        finally:
+            ACTOR.reset(token)
         response.headers["x-solob-request-id"] = rid
         log_http(rid, request.method, request.url.path, response.status_code, ms_since(started))
         return response
@@ -87,7 +95,9 @@ def create_app(database_url: Optional[str] = None, service_secret: Optional[str]
             raise AppError(401, "UNAUTHENTICATED", "Authentication required.")
         if x_solob_user_role not in SCHOOL_ROLES:
             raise AppError(403, "FORBIDDEN_ROLE", "Role not allowed for SOLOB School.")
-        return Actor(id=x_solob_user_id, role=x_solob_user_role, email=x_solob_user_email)
+        who = Actor(id=x_solob_user_id, role=x_solob_user_role, email=x_solob_user_email)
+        ACTOR.set(who)
+        return who
 
     def any_actor(x_solob_service_secret: str = Header(default=""), x_solob_user_id: str = Header(default=""),
                   x_solob_user_role: str = Header(default=""), x_solob_user_email: str = Header(default="")) -> Actor:
@@ -98,7 +108,9 @@ def create_app(database_url: Optional[str] = None, service_secret: Optional[str]
             raise AppError(401, "UNAUTHENTICATED", "Authentication required.")
         if x_solob_user_role not in ALL_ROLES:
             raise AppError(403, "FORBIDDEN_ROLE", "Unknown role.")
-        return Actor(id=x_solob_user_id, role=x_solob_user_role, email=x_solob_user_email)
+        who = Actor(id=x_solob_user_id, role=x_solob_user_role, email=x_solob_user_email)
+        ACTOR.set(who)
+        return who
 
     routes.register(app, lambda: db_url, actor, any_actor)
     wave3.register(app, lambda: db_url, actor)
