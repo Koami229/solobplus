@@ -3,19 +3,23 @@ version: 2
 start: intake
 steps:
   - key: intake
+    type: action
     kind: system
     handler: intake
     to: assign_test
   - key: assign_test
+    type: action
     kind: system
     handler: assign_language_test
     transitions:
       - {to: await_test, when: has_language}
       - {to: human_review}
   - key: await_test
+    type: humain
     kind: wait
     to: record_result
   - key: record_result
+    type: regle
     kind: system
     handler: score_language_test
     transitions:
@@ -23,20 +27,24 @@ steps:
       - {to: assign_test, when: retake_available}
       - {to: notify_rejection}
   - key: human_review
+    type: humain
     kind: human
     transitions:
       - {to: finance_amount, when: approved_and_language_verified}
       - {to: notify_rejection, when: rejected}
   - key: finance_amount
+    type: humain
     kind: human
     transitions:
       - {to: assign_mission, when: finance_amount_ready}
       - {to: notify_rejection, when: rejected}
   - key: assign_mission
+    type: action
     kind: system
     handler: assign_mission
     to: done
   - key: notify_rejection
+    type: action
     kind: system
     handler: notify_rejection
     to: rejected

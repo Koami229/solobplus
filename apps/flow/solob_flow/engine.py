@@ -26,12 +26,31 @@ class Transition:
     when: str | None = None
 
 
+# Executable step types from the architecture. Terminal is an end state, not one of the six.
+ARCH_STEP_TYPES = ("ia", "regle", "action", "humain", "minuteur", "sous_flux")
+
+# The guards that already decide. No amount threshold is stored here.
+RULES = (
+    ("has_language", 1, "La langue, la personne et le contrôle assigné sont présents."),
+    ("language_passed", 1, "Le contrôle de langue est réussi."),
+    ("retake_available", 1, "Le contrôle n'est pas réussi et il reste une tentative sur deux."),
+    ("approved_and_language_verified", 1, "Une personne approuve et la langue est vérifiée."),
+    ("finance_amount_ready", 1, "Le montant en USD est saisi et Comptabilité et Finance l'a approuvé. Aucun seuil."),
+    ("proposal_ready", 1, "Le brouillon relu n'est pas vide et une personne l'approuve."),
+    ("send_requested", 1, "L'envoi est demandé après l'approbation du montant en USD."),
+    ("deal_won", 1, "Le dossier est gagné avec un motif et une catégorie déjà prévue."),
+    ("deal_lost", 1, "Le dossier est perdu avec un motif."),
+    ("rejected", 1, "Le refus a un motif."),
+)
+
+
 @dataclass
 class Step:
     key: str
-    kind: str  # system, wait, human, terminal
+    kind: str  # system, wait, human, terminal — how the engine runs the step
     handler: str | None = None
     transitions: tuple[Transition, ...] = ()
+    arch_type: str | None = None  # ia, regle, action, humain, minuteur, sous_flux
 
 
 @dataclass

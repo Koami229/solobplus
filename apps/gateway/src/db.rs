@@ -3,35 +3,88 @@
 use sqlx::PgPool;
 
 pub const MIGRATIONS: &[(&str, &str)] = &[
-    ("001_initial_schema.sql", include_str!("../../../db/migrations/001_initial_schema.sql")),
-    ("002_security_hardening.sql", include_str!("../../../db/migrations/002_security_hardening.sql")),
-    ("003_bootstrap_singleton.sql", include_str!("../../../db/migrations/003_bootstrap_singleton.sql")),
-    ("004_public_inquiries.sql", include_str!("../../../db/migrations/004_public_inquiries.sql")),
-    ("012_flow_engine.sql", include_str!("../../../db/migrations/012_flow_engine.sql")),
-    ("013_staffing_finance_access.sql", include_str!("../../../db/migrations/013_staffing_finance_access.sql")),
-    ("014_sales_flow.sql", include_str!("../../../db/migrations/014_sales_flow.sql")),
-    ("015_architecture_names.sql", include_str!("../../../db/migrations/015_architecture_names.sql")),
-    ("016_org_rls_roles.sql", include_str!("../../../db/migrations/016_org_rls_roles.sql")),
-    ("017_ai_calls.sql", include_str!("../../../db/migrations/017_ai_calls.sql")),
-    ("018_force_rls_runtime_roles.sql", include_str!("../../../db/migrations/018_force_rls_runtime_roles.sql")),
-    ("019_flow_amount_revisions.sql", include_str!("../../../db/migrations/019_flow_amount_revisions.sql")),
-    ("020_audit_append_only.sql", include_str!("../../../db/migrations/020_audit_append_only.sql")),
+    (
+        "001_initial_schema.sql",
+        include_str!("../../../db/migrations/001_initial_schema.sql"),
+    ),
+    (
+        "002_security_hardening.sql",
+        include_str!("../../../db/migrations/002_security_hardening.sql"),
+    ),
+    (
+        "003_bootstrap_singleton.sql",
+        include_str!("../../../db/migrations/003_bootstrap_singleton.sql"),
+    ),
+    (
+        "004_public_inquiries.sql",
+        include_str!("../../../db/migrations/004_public_inquiries.sql"),
+    ),
+    (
+        "012_flow_engine.sql",
+        include_str!("../../../db/migrations/012_flow_engine.sql"),
+    ),
+    (
+        "013_staffing_finance_access.sql",
+        include_str!("../../../db/migrations/013_staffing_finance_access.sql"),
+    ),
+    (
+        "014_sales_flow.sql",
+        include_str!("../../../db/migrations/014_sales_flow.sql"),
+    ),
+    (
+        "015_architecture_names.sql",
+        include_str!("../../../db/migrations/015_architecture_names.sql"),
+    ),
+    (
+        "016_org_rls_roles.sql",
+        include_str!("../../../db/migrations/016_org_rls_roles.sql"),
+    ),
+    (
+        "017_ai_calls.sql",
+        include_str!("../../../db/migrations/017_ai_calls.sql"),
+    ),
+    (
+        "018_force_rls_runtime_roles.sql",
+        include_str!("../../../db/migrations/018_force_rls_runtime_roles.sql"),
+    ),
+    (
+        "019_flow_amount_revisions.sql",
+        include_str!("../../../db/migrations/019_flow_amount_revisions.sql"),
+    ),
+    (
+        "020_audit_append_only.sql",
+        include_str!("../../../db/migrations/020_audit_append_only.sql"),
+    ),
 ];
 
 async fn migrator(conn: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
-    let ready: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_migrator')")
-        .fetch_one(&mut *conn).await.unwrap_or(false);
-    if !ready { return Ok(()); }
+    let ready: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_migrator')",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap_or(false);
+    if !ready {
+        return Ok(());
+    }
     // PostgreSQL 15+ does not grant CREATE on schema public. Later migrations run as this role.
-    sqlx::query("GRANT USAGE, CREATE ON SCHEMA public TO solob_migrator").execute(&mut *conn).await?;
-    sqlx::query("SET ROLE solob_migrator").execute(&mut *conn).await?;
-    sqlx::query("SELECT set_config('app.staff', '1', false)").execute(&mut *conn).await?;
+    sqlx::query("GRANT USAGE, CREATE ON SCHEMA public TO solob_migrator")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("SET ROLE solob_migrator")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("SELECT set_config('app.staff', '1', false)")
+        .execute(&mut *conn)
+        .await?;
     Ok(())
 }
 
 pub async fn migrate(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
     let mut conn = pool.acquire().await?;
-    sqlx::query("SELECT pg_advisory_lock(hashtext('solob_plus_migrations'))").execute(&mut *conn).await?;
+    sqlx::query("SELECT pg_advisory_lock(hashtext('solob_plus_migrations'))")
+        .execute(&mut *conn)
+        .await?;
     let result = async {
         let mut applied = vec![];
         // 018 transfers ownership. It has to run as the login user who still owns the tables.
@@ -63,7 +116,9 @@ pub async fn migrate(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
         Ok(applied)
     }.await;
     let _ = sqlx::query("RESET ROLE").execute(&mut *conn).await;
-    let _ = sqlx::query("SELECT pg_advisory_unlock(hashtext('solob_plus_migrations'))").execute(&mut *conn).await;
+    let _ = sqlx::query("SELECT pg_advisory_unlock(hashtext('solob_plus_migrations'))")
+        .execute(&mut *conn)
+        .await;
     result
 }
 
@@ -83,15 +138,27 @@ pub async fn app_pool(url: &str) -> Result<PgPool, sqlx::Error> {
 /// One transaction as solob_app with app.staff = 1. Platform pages use this to read every organisation.
 pub async fn staff_tx(pool: &PgPool) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL ROLE solob_app").execute(&mut *tx).await?;
-    sqlx::query("SELECT set_config('app.staff', '1', true), set_config('app.org_id', '', true)").execute(&mut *tx).await?;
+    sqlx::query("SET LOCAL ROLE solob_app")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SELECT set_config('app.staff', '1', true), set_config('app.org_id', '', true)")
+        .execute(&mut *tx)
+        .await?;
     Ok(tx)
 }
 
 /// One transaction as solob_app limited to a single organisation.
-pub async fn org_tx<'p>(pool: &'p PgPool, org_id: &str) -> Result<sqlx::Transaction<'p, sqlx::Postgres>, sqlx::Error> {
+pub async fn org_tx<'p>(
+    pool: &'p PgPool,
+    org_id: &str,
+) -> Result<sqlx::Transaction<'p, sqlx::Postgres>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL ROLE solob_app").execute(&mut *tx).await?;
-    sqlx::query("SELECT set_config('app.staff', '0', true), set_config('app.org_id', $1, true)").bind(org_id).execute(&mut *tx).await?;
+    sqlx::query("SET LOCAL ROLE solob_app")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SELECT set_config('app.staff', '0', true), set_config('app.org_id', $1, true)")
+        .bind(org_id)
+        .execute(&mut *tx)
+        .await?;
     Ok(tx)
 }

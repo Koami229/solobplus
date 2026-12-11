@@ -23,18 +23,29 @@ pub(crate) struct CallError {
 
 pub async fn after_talent_application(s: &AppState, inquiry_id: &str) -> Option<Response> {
     let base = s.cfg.flow_url.as_ref()?;
-    if inquiry_id.is_empty() || !inquiry_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    if inquiry_id.is_empty()
+        || !inquiry_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
         return None;
     }
-    let url = format!("{}/v1/inquiries/{inquiry_id}/start", base.trim_end_matches('/'));
-    let sent = s.http.post(url)
+    let url = format!(
+        "{}/v1/inquiries/{inquiry_id}/start",
+        base.trim_end_matches('/')
+    );
+    let sent = s
+        .http
+        .post(url)
         .header("x-solob-service-secret", &s.cfg.service_secret)
         .timeout(Duration::from_secs(20))
         .json(&json!({}))
         .send()
         .await;
     match sent {
-        Ok(res) if res.status().is_success() => Some(Redirect::to("/staffing/suivi").into_response()),
+        Ok(res) if res.status().is_success() => {
+            Some(Redirect::to("/staffing/suivi").into_response())
+        }
         Ok(res) => {
             tracing::warn!(status = res.status().as_u16(), "flow start rejected");
             None
@@ -47,12 +58,23 @@ pub async fn after_talent_application(s: &AppState, inquiry_id: &str) -> Option<
 }
 
 pub async fn after_quote(s: &AppState, inquiry_id: &str) {
-    let Some(base) = s.cfg.flow_url.as_ref() else { return };
-    if inquiry_id.is_empty() || !inquiry_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    let Some(base) = s.cfg.flow_url.as_ref() else {
+        return;
+    };
+    if inquiry_id.is_empty()
+        || !inquiry_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
         return;
     }
-    let url = format!("{}/v1/quotes/{inquiry_id}/start", base.trim_end_matches('/'));
-    let sent = s.http.post(url)
+    let url = format!(
+        "{}/v1/quotes/{inquiry_id}/start",
+        base.trim_end_matches('/')
+    );
+    let sent = s
+        .http
+        .post(url)
         .header("x-solob-service-secret", &s.cfg.service_secret)
         .timeout(Duration::from_secs(20))
         .json(&json!({}))
@@ -66,7 +88,10 @@ pub async fn after_quote(s: &AppState, inquiry_id: &str) {
 pub async fn flow_js() -> Response {
     (
         [
-            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
             (header::CACHE_CONTROL, "public, max-age=3600"),
         ],
         FLOW_JS,
@@ -78,30 +103,64 @@ pub async fn suivi_get(State(s): State<AppState>, hm: HeaderMap) -> Result<Respo
     let issued = site::issue_csrf(&s.cfg, &hm);
     let user = site::viewer(&s, &hm).await?;
     if !flow_ready(&s).await? {
-        return Ok(render(&s.cfg, StatusCode::SERVICE_UNAVAILABLE, &issued, user.as_ref(), "Suivi — SOLOB", &missing(), None));
+        return Ok(render(
+            &s.cfg,
+            StatusCode::SERVICE_UNAVAILABLE,
+            &issued,
+            user.as_ref(),
+            "Suivi — SOLOB",
+            &missing(),
+            None,
+        ));
     }
     let token = flow_token(&hm);
-    let main = match token.as_deref().and_then(|t| if token_ok(t) { Some(t) } else { None }) {
-            Some(t) => match load_by_token(&s, t).await? {
+    let main = match token
+        .as_deref()
+        .and_then(|t| if token_ok(t) { Some(t) } else { None })
+    {
+        Some(t) => match load_by_token(&s, t).await? {
             Some(row) => status_main(&issued.token, &row, None),
-            None => email_main(&issued.token, Some("Cette session ne correspond à aucune candidature en cours.")),
+            None => email_main(
+                &issued.token,
+                Some("Cette session ne correspond à aucune candidature en cours."),
+            ),
         },
         None => email_main(&issued.token, None),
     };
-    Ok(render(&s.cfg, StatusCode::OK, &issued, user.as_ref(), "Suivi — SOLOB", &main, None))
+    Ok(render(
+        &s.cfg,
+        StatusCode::OK,
+        &issued,
+        user.as_ref(),
+        "Suivi — SOLOB",
+        &main,
+        None,
+    ))
 }
 
 pub async fn suivi_json(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
     if !flow_ready(&s).await? {
-        return Ok(json_response(StatusCode::SERVICE_UNAVAILABLE, json!({"ok": false, "message": "SOLOB Flow n'est pas migré."})));
+        return Ok(json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"ok": false, "message": "SOLOB Flow n'est pas migré."}),
+        ));
     }
     let Some(token) = flow_token(&hm).filter(|t| token_ok(t)) else {
-        return Ok(json_response(StatusCode::UNAUTHORIZED, json!({"ok": false, "message": "Code de suivi manquant."})));
+        return Ok(json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({"ok": false, "message": "Code de suivi manquant."}),
+        ));
     };
     let Some(row) = load_by_token(&s, &token).await? else {
-        return Ok(json_response(StatusCode::NOT_FOUND, json!({"ok": false, "message": "Dossier introuvable."})));
+        return Ok(json_response(
+            StatusCode::NOT_FOUND,
+            json!({"ok": false, "message": "Dossier introuvable."}),
+        ));
     };
-    Ok(json_response(StatusCode::OK, json!({"ok": true, "status": row.status, "step": row.step, "summary": summary(&row)})))
+    Ok(json_response(
+        StatusCode::OK,
+        json!({"ok": true, "status": row.status, "step": row.step, "summary": summary(&row)}),
+    ))
 }
 
 struct SuiviForm {
@@ -126,48 +185,123 @@ pub async fn suivi_post(
     let client_key = h::client_key(&s.cfg, &hm);
     if parsed.command.as_deref() == Some("request_code") {
         let email = parsed.email.clone().unwrap_or_default();
-        rate_limit::enforce(&s.pool, &format!("flow:code:{}", &crypto::sha256_hex(email.trim())[..16]), 5, 900_000).await?;
-        rate_limit::enforce(&s.pool, &format!("flow:codeip:{}", &crypto::sha256_hex(&client_key)[..16]), 5, 900_000).await?;
-        let call = call_flow(&s, "/v1/access/request", None, json!({"email": email, "clientKey": client_key})).await;
+        rate_limit::enforce(
+            &s.pool,
+            &format!("flow:code:{}", &crypto::sha256_hex(email.trim())[..16]),
+            5,
+            900_000,
+        )
+        .await?;
+        rate_limit::enforce(
+            &s.pool,
+            &format!("flow:codeip:{}", &crypto::sha256_hex(&client_key)[..16]),
+            5,
+            900_000,
+        )
+        .await?;
+        let call = call_flow(
+            &s,
+            "/v1/access/request",
+            None,
+            json!({"email": email, "clientKey": client_key}),
+        )
+        .await;
         let user = site::viewer(&s, &hm).await?;
         let message = match &call {
-            Ok(v) => v["message"].as_str().unwrap_or("Si un dossier correspond à cette adresse, un code a été envoyé."),
+            Ok(v) => v["message"]
+                .as_str()
+                .unwrap_or("Si un dossier correspond à cette adresse, un code a été envoyé."),
             Err(e) => e.message.as_str(),
         };
-        return Ok(render(&s.cfg, StatusCode::OK, &issued, user.as_ref(), "Suivi — SOLOB",
-            &code_main(&issued.token, &email, Some(message)), None));
+        return Ok(render(
+            &s.cfg,
+            StatusCode::OK,
+            &issued,
+            user.as_ref(),
+            "Suivi — SOLOB",
+            &code_main(&issued.token, &email, Some(message)),
+            None,
+        ));
     }
     if parsed.command.as_deref() == Some("redeem") {
         let email = parsed.email.clone().unwrap_or_default();
         let code = parsed.code.clone().unwrap_or_default();
-        rate_limit::enforce(&s.pool, &format!("flow:redeem:{}", &crypto::sha256_hex(email.trim())[..16]), 5, 900_000).await?;
-        let call = call_flow(&s, "/v1/access/redeem", None, json!({"email": email, "code": code, "clientKey": client_key})).await;
+        rate_limit::enforce(
+            &s.pool,
+            &format!("flow:redeem:{}", &crypto::sha256_hex(email.trim())[..16]),
+            5,
+            900_000,
+        )
+        .await?;
+        let call = call_flow(
+            &s,
+            "/v1/access/redeem",
+            None,
+            json!({"email": email, "code": code, "clientKey": client_key}),
+        )
+        .await;
         return finish_redeem(&s, &hm, &issued, wants_json(&hm), call, &email).await;
     }
     if parsed.command.as_deref() != Some("submit_test") {
         let user = site::viewer(&s, &hm).await?;
-        return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, user.as_ref(), "Suivi — SOLOB",
-            &email_main(&issued.token, Some("Indiquez l'adresse de la candidature.")), None));
+        return Ok(render(
+            &s.cfg,
+            StatusCode::BAD_REQUEST,
+            &issued,
+            user.as_ref(),
+            "Suivi — SOLOB",
+            &email_main(&issued.token, Some("Indiquez l'adresse de la candidature.")),
+            None,
+        ));
     }
     let Some(token) = flow_token(&hm).filter(|t| token_ok(t)) else {
-        return Ok(render(&s.cfg, StatusCode::UNAUTHORIZED, &issued, None, "Suivi — SOLOB", &email_main(&issued.token, Some("Ouvrez le suivi avec le code reçu par courriel.")), None));
+        return Ok(render(
+            &s.cfg,
+            StatusCode::UNAUTHORIZED,
+            &issued,
+            None,
+            "Suivi — SOLOB",
+            &email_main(
+                &issued.token,
+                Some("Ouvrez le suivi avec le code reçu par courriel."),
+            ),
+            None,
+        ));
     };
-    rate_limit::enforce(&s.pool, &format!("flow:test:{}", &crypto::sha256_hex(&token)[..16]), 8, 3_600_000).await?;
+    rate_limit::enforce(
+        &s.pool,
+        &format!("flow:test:{}", &crypto::sha256_hex(&token)[..16]),
+        8,
+        3_600_000,
+    )
+    .await?;
     let mut answers = serde_json::Map::new();
     for (k, v) in &f {
         if let Some(id) = k.strip_prefix("a_") {
-            if !id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            if !id.is_empty()
+                && id.len() <= 32
+                && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
                 answers.insert(id.to_string(), json!(v));
             }
         }
     }
-    let idem = parsed.idempotency_key.filter(|s| s.len() <= 80).unwrap_or_else(|| crypto::random_hex(16));
-    let call = call_flow(&s, "/v1/commands", None, json!({
-        "command": "submit_test",
-        "accessToken": token,
-        "answers": answers,
-        "idempotencyKey": format!("test:{idem}"),
-    })).await;
+    let idem = parsed
+        .idempotency_key
+        .filter(|s| s.len() <= 80)
+        .unwrap_or_else(|| crypto::random_hex(16));
+    let call = call_flow(
+        &s,
+        "/v1/commands",
+        None,
+        json!({
+            "command": "submit_test",
+            "accessToken": token,
+            "answers": answers,
+            "idempotencyKey": format!("test:{idem}"),
+        }),
+    )
+    .await;
     finish_call(&s, &hm, &issued, wants_json(&hm), call, None, false).await
 }
 
@@ -178,40 +312,97 @@ pub async fn inbox_get(State(s): State<AppState>, hm: HeaderMap) -> Result<Respo
         return Ok(res);
     }
     if !flow_ready(&s).await? {
-        return Ok(render(&s.cfg, StatusCode::SERVICE_UNAVAILABLE, &issued, user.as_ref(), "Approbations — SOLOB", &missing(), None));
+        return Ok(render(
+            &s.cfg,
+            StatusCode::SERVICE_UNAVAILABLE,
+            &issued,
+            user.as_ref(),
+            "Approbations — SOLOB",
+            &missing(),
+            None,
+        ));
     }
     let rows = load_inbox(&s).await?;
     let role = user.as_ref().map(|u| u.role.as_str()).unwrap_or("");
-    Ok(render(&s.cfg, StatusCode::OK, &issued, user.as_ref(), "Approbations — SOLOB", &inbox_main(&issued.token, &rows, None, role), None))
+    Ok(render(
+        &s.cfg,
+        StatusCode::OK,
+        &issued,
+        user.as_ref(),
+        "Approbations — SOLOB",
+        &inbox_main(&issued.token, &rows, None, role),
+        None,
+    ))
 }
 
 pub async fn inbox_json(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
     let user = site::viewer(&s, &hm).await?;
-    if user.as_ref().map(|u| INBOX_ROLES.contains(&u.role.as_str()) && u.is_active) != Some(true) {
-        return Ok(json_response(StatusCode::FORBIDDEN, json!({"ok": false, "message": "Accès refusé."})));
+    if user
+        .as_ref()
+        .map(|u| INBOX_ROLES.contains(&u.role.as_str()) && u.is_active)
+        != Some(true)
+    {
+        return Ok(json_response(
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "message": "Accès refusé."}),
+        ));
     }
     if !flow_ready(&s).await? {
-        return Ok(json_response(StatusCode::SERVICE_UNAVAILABLE, json!({"ok": false})));
+        return Ok(json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"ok": false}),
+        ));
     }
     let rows = load_inbox(&s).await?;
     let pending = rows.iter().filter(|r| r.status == "waiting_human").count();
-    Ok(json_response(StatusCode::OK, json!({"ok": true, "pending": pending})))
+    Ok(json_response(
+        StatusCode::OK,
+        json!({"ok": true, "pending": pending}),
+    ))
 }
 
-pub async fn inbox_item(State(s): State<AppState>, hm: HeaderMap, Path(id): Path<String>) -> Result<Response, AppError> {
+pub async fn inbox_item(
+    State(s): State<AppState>,
+    hm: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, AppError> {
     let issued = site::issue_csrf(&s.cfg, &hm);
     let user = site::viewer(&s, &hm).await?;
     if let Some(res) = refuse(&s, &issued, user.as_ref()) {
         return Ok(res);
     }
     if !id_ok(&id) || !flow_ready(&s).await? {
-        return Ok(render(&s.cfg, StatusCode::NOT_FOUND, &issued, user.as_ref(), "Approbation — SOLOB", &missing_item(), None));
+        return Ok(render(
+            &s.cfg,
+            StatusCode::NOT_FOUND,
+            &issued,
+            user.as_ref(),
+            "Approbation — SOLOB",
+            &missing_item(),
+            None,
+        ));
     }
     let Some(row) = load_instance(&s, &id).await? else {
-        return Ok(render(&s.cfg, StatusCode::NOT_FOUND, &issued, user.as_ref(), "Approbation — SOLOB", &missing_item(), None));
+        return Ok(render(
+            &s.cfg,
+            StatusCode::NOT_FOUND,
+            &issued,
+            user.as_ref(),
+            "Approbation — SOLOB",
+            &missing_item(),
+            None,
+        ));
     };
     let role = user.as_ref().map(|u| u.role.as_str()).unwrap_or("");
-    Ok(render(&s.cfg, StatusCode::OK, &issued, user.as_ref(), "Approbation — SOLOB", &detail_main(&issued.token, &row, None, role), None))
+    Ok(render(
+        &s.cfg,
+        StatusCode::OK,
+        &issued,
+        user.as_ref(),
+        "Approbation — SOLOB",
+        &detail_main(&issued.token, &row, None, role),
+        None,
+    ))
 }
 
 pub async fn inbox_decision(
@@ -230,47 +421,137 @@ pub async fn inbox_decision(
     }
     let csrf = f.get("csrf").map(String::as_str).unwrap_or("");
     if let Err(e) = site::check_csrf(&s.cfg, &hm, csrf) {
-        return Ok((StatusCode::from_u16(e.status).unwrap_or(StatusCode::FORBIDDEN), e.message).into_response());
+        return Ok((
+            StatusCode::from_u16(e.status).unwrap_or(StatusCode::FORBIDDEN),
+            e.message,
+        )
+            .into_response());
     }
     if !id_ok(&id) {
-        return Ok(render(&s.cfg, StatusCode::NOT_FOUND, &issued, Some(u), "Approbation — SOLOB", &missing_item(), None));
+        return Ok(render(
+            &s.cfg,
+            StatusCode::NOT_FOUND,
+            &issued,
+            Some(u),
+            "Approbation — SOLOB",
+            &missing_item(),
+            None,
+        ));
     }
     let decision = f.get("decision").map(String::as_str).unwrap_or("");
     let Some(row) = load_instance(&s, &id).await? else {
-        return Ok(render(&s.cfg, StatusCode::NOT_FOUND, &issued, Some(u), "Approbation — SOLOB", &missing_item(), None));
+        return Ok(render(
+            &s.cfg,
+            StatusCode::NOT_FOUND,
+            &issued,
+            Some(u),
+            "Approbation — SOLOB",
+            &missing_item(),
+            None,
+        ));
     };
     rate_limit::enforce(&s.pool, &format!("flow:decision:{}", u.id), 30, 60_000).await?;
     let reason = f.get("reason").cloned().unwrap_or_default();
-    let idem = f.get("idempotency_key").cloned().filter(|s| s.len() <= 80).unwrap_or_else(|| crypto::random_hex(16));
+    let idem = f
+        .get("idempotency_key")
+        .cloned()
+        .filter(|s| s.len() <= 80)
+        .unwrap_or_else(|| crypto::random_hex(16));
     if decision == "modify_amount" {
         if u.role != "finance" {
-            return Ok(render(&s.cfg, StatusCode::FORBIDDEN, &issued, Some(u), "Approbation — SOLOB",
-                &detail_main(&issued.token, &row, Some("Seul le rôle Comptabilité et Finance peut modifier un montant."), u.role.as_str()), None));
+            return Ok(render(
+                &s.cfg,
+                StatusCode::FORBIDDEN,
+                &issued,
+                Some(u),
+                "Approbation — SOLOB",
+                &detail_main(
+                    &issued.token,
+                    &row,
+                    Some("Seul le rôle Comptabilité et Finance peut modifier un montant."),
+                    u.role.as_str(),
+                ),
+                None,
+            ));
         }
         let raw = f.get("amount_cents").map(|v| v.trim()).unwrap_or("");
         if raw.is_empty() {
-            return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Approbation — SOLOB",
-                &detail_main(&issued.token, &row, Some("Indiquez le nouveau montant en cents USD."), u.role.as_str()), None));
+            return Ok(render(
+                &s.cfg,
+                StatusCode::BAD_REQUEST,
+                &issued,
+                Some(u),
+                "Approbation — SOLOB",
+                &detail_main(
+                    &issued.token,
+                    &row,
+                    Some("Indiquez le nouveau montant en cents USD."),
+                    u.role.as_str(),
+                ),
+                None,
+            ));
         }
         let Ok(cents) = raw.parse::<i64>() else {
-            return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Approbation — SOLOB",
-                &detail_main(&issued.token, &row, Some("Le montant est un entier de cents, saisi par une personne."), u.role.as_str()), None));
+            return Ok(render(
+                &s.cfg,
+                StatusCode::BAD_REQUEST,
+                &issued,
+                Some(u),
+                "Approbation — SOLOB",
+                &detail_main(
+                    &issued.token,
+                    &row,
+                    Some("Le montant est un entier de cents, saisi par une personne."),
+                    u.role.as_str(),
+                ),
+                None,
+            ));
         };
         if cents < 0 {
-            return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Approbation — SOLOB",
-                &detail_main(&issued.token, &row, Some("Le montant est un entier de cents, saisi par une personne."), u.role.as_str()), None));
+            return Ok(render(
+                &s.cfg,
+                StatusCode::BAD_REQUEST,
+                &issued,
+                Some(u),
+                "Approbation — SOLOB",
+                &detail_main(
+                    &issued.token,
+                    &row,
+                    Some("Le montant est un entier de cents, saisi par une personne."),
+                    u.role.as_str(),
+                ),
+                None,
+            ));
         }
         if reason.trim().is_empty() {
-            return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Approbation — SOLOB",
-                &detail_main(&issued.token, &row, Some("Indiquez le motif de la modification du montant."), u.role.as_str()), None));
+            return Ok(render(
+                &s.cfg,
+                StatusCode::BAD_REQUEST,
+                &issued,
+                Some(u),
+                "Approbation — SOLOB",
+                &detail_main(
+                    &issued.token,
+                    &row,
+                    Some("Indiquez le motif de la modification du montant."),
+                    u.role.as_str(),
+                ),
+                None,
+            ));
         }
-        let call = call_flow(&s, "/v1/commands", Some(u), json!({
-            "command": "modify_amount",
-            "instanceId": id,
-            "amountCents": cents,
-            "reason": reason.trim(),
-            "idempotencyKey": format!("modify:{id}:{idem}"),
-        })).await;
+        let call = call_flow(
+            &s,
+            "/v1/commands",
+            Some(u),
+            json!({
+                "command": "modify_amount",
+                "instanceId": id,
+                "amountCents": cents,
+                "reason": reason.trim(),
+                "idempotencyKey": format!("modify:{id}:{idem}"),
+            }),
+        )
+        .await;
         return finish_call(&s, &hm, &issued, wants_json(&hm), call, Some(&id), true).await;
     }
     if decision != "approve" && decision != "reject" && decision != "save_amount" {
@@ -279,41 +560,115 @@ pub async fn inbox_decision(
     }
     if row.step == "finance_amount" {
         if u.role != "finance" && !(u.role == "admin" && decision == "save_amount") {
-            return Ok(render(&s.cfg, StatusCode::FORBIDDEN, &issued, Some(u), "Approbation — SOLOB",
-                &detail_main(&issued.token, &row, Some("Seul le rôle Comptabilité et Finance approuve un montant."), u.role.as_str()), None));
+            return Ok(render(
+                &s.cfg,
+                StatusCode::FORBIDDEN,
+                &issued,
+                Some(u),
+                "Approbation — SOLOB",
+                &detail_main(
+                    &issued.token,
+                    &row,
+                    Some("Seul le rôle Comptabilité et Finance approuve un montant."),
+                    u.role.as_str(),
+                ),
+                None,
+            ));
         }
-        if let Some(raw) = f.get("amount_cents").map(|v| v.trim()).filter(|v| !v.is_empty()) {
+        if let Some(raw) = f
+            .get("amount_cents")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+        {
             let Ok(cents) = raw.parse::<i64>() else {
-                return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Approbation — SOLOB",
-                    &detail_main(&issued.token, &row, Some("Le montant est un entier de cents, saisi par une personne."), u.role.as_str()), None));
+                return Ok(render(
+                    &s.cfg,
+                    StatusCode::BAD_REQUEST,
+                    &issued,
+                    Some(u),
+                    "Approbation — SOLOB",
+                    &detail_main(
+                        &issued.token,
+                        &row,
+                        Some("Le montant est un entier de cents, saisi par une personne."),
+                        u.role.as_str(),
+                    ),
+                    None,
+                ));
             };
             if cents < 0 {
-                return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Approbation — SOLOB",
-                    &detail_main(&issued.token, &row, Some("Le montant est un entier de cents, saisi par une personne."), u.role.as_str()), None));
+                return Ok(render(
+                    &s.cfg,
+                    StatusCode::BAD_REQUEST,
+                    &issued,
+                    Some(u),
+                    "Approbation — SOLOB",
+                    &detail_main(
+                        &issued.token,
+                        &row,
+                        Some("Le montant est un entier de cents, saisi par une personne."),
+                        u.role.as_str(),
+                    ),
+                    None,
+                ));
             }
-            let saved = call_flow(&s, "/v1/commands", Some(u), json!({
-                "command": "set_amount",
-                "instanceId": id,
-                "amountCents": cents,
-                "idempotencyKey": format!("amount:{id}:{idem}"),
-            })).await;
+            let saved = call_flow(
+                &s,
+                "/v1/commands",
+                Some(u),
+                json!({
+                    "command": "set_amount",
+                    "instanceId": id,
+                    "amountCents": cents,
+                    "idempotencyKey": format!("amount:{id}:{idem}"),
+                }),
+            )
+            .await;
             if let Err(e) = saved {
-                return finish_call(&s, &hm, &issued, wants_json(&hm), Err(e), Some(&id), false).await;
+                return finish_call(&s, &hm, &issued, wants_json(&hm), Err(e), Some(&id), false)
+                    .await;
             }
         }
         if decision == "save_amount" {
-            return finish_call(&s, &hm, &issued, wants_json(&hm), Ok(json!({"ok": true})), Some(&id), false).await;
+            return finish_call(
+                &s,
+                &hm,
+                &issued,
+                wants_json(&hm),
+                Ok(json!({"ok": true})),
+                Some(&id),
+                false,
+            )
+            .await;
         }
     } else if !REVIEW_ROLES.contains(&u.role.as_str()) || decision == "save_amount" {
-        return Ok(render(&s.cfg, StatusCode::FORBIDDEN, &issued, Some(u), "Approbation — SOLOB",
-            &detail_main(&issued.token, &row, Some("Cette décision n'est pas ouverte pour ce rôle."), u.role.as_str()), None));
+        return Ok(render(
+            &s.cfg,
+            StatusCode::FORBIDDEN,
+            &issued,
+            Some(u),
+            "Approbation — SOLOB",
+            &detail_main(
+                &issued.token,
+                &row,
+                Some("Cette décision n'est pas ouverte pour ce rôle."),
+                u.role.as_str(),
+            ),
+            None,
+        ));
     }
-    let call = call_flow(&s, "/v1/commands", Some(u), json!({
-        "command": decision,
-        "instanceId": id,
-        "reason": reason,
-        "idempotencyKey": format!("decision:{id}:{idem}"),
-    })).await;
+    let call = call_flow(
+        &s,
+        "/v1/commands",
+        Some(u),
+        json!({
+            "command": decision,
+            "instanceId": id,
+            "reason": reason,
+            "idempotencyKey": format!("decision:{id}:{idem}"),
+        }),
+    )
+    .await;
     finish_call(&s, &hm, &issued, wants_json(&hm), call, Some(&id), false).await
 }
 
@@ -330,22 +685,36 @@ async fn finish_call(
     match call {
         Ok(_) => {
             let (summary, status_name) = match item_id {
-                Some(id) => load_instance(s, id).await?.map(|r| (summary(&r), r.status)).unwrap_or_else(|| (String::new(), String::new())),
+                Some(id) => load_instance(s, id)
+                    .await?
+                    .map(|r| (summary(&r), r.status))
+                    .unwrap_or_else(|| (String::new(), String::new())),
                 None => match flow_token(hm).as_deref() {
-                    Some(t) if token_ok(t) => load_by_token(s, t).await?.map(|r| (summary(&r), r.status)).unwrap_or_default(),
+                    Some(t) if token_ok(t) => load_by_token(s, t)
+                        .await?
+                        .map(|r| (summary(&r), r.status))
+                        .unwrap_or_default(),
                     _ => (String::new(), String::new()),
                 },
             };
             if json_mode {
-                return Ok(json_response(StatusCode::OK, json!({"ok": true, "summary": summary, "status": status_name, "message": summary, "reload": reload})));
+                return Ok(json_response(
+                    StatusCode::OK,
+                    json!({"ok": true, "summary": summary, "status": status_name, "message": summary, "reload": reload}),
+                ));
             }
-            let target = item_id.map(|id| format!("/staffing/approbations/{id}")).unwrap_or_else(|| "/staffing/suivi".into());
+            let target = item_id
+                .map(|id| format!("/staffing/approbations/{id}"))
+                .unwrap_or_else(|| "/staffing/suivi".into());
             Ok(Redirect::to(&target).into_response())
         }
         Err(e) => {
             let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY);
             if json_mode {
-                return Ok(json_response(status, json!({"ok": false, "message": e.message})));
+                return Ok(json_response(
+                    status,
+                    json!({"ok": false, "message": e.message}),
+                ));
             }
             let role = user.as_ref().map(|u| u.role.as_str()).unwrap_or("");
             let main = if let Some(id) = item_id {
@@ -359,7 +728,15 @@ async fn finish_call(
                     None => email_main(&issued.token, Some(&e.message)),
                 }
             };
-            Ok(render(&s.cfg, status, issued, user.as_ref(), "SOLOB Flow", &main, None))
+            Ok(render(
+                &s.cfg,
+                status,
+                issued,
+                user.as_ref(),
+                "SOLOB Flow",
+                &main,
+                None,
+            ))
         }
     }
 }
@@ -374,47 +751,92 @@ fn serde_urlencoded_from(f: &HashMap<String, String>) -> SuiviForm {
     }
 }
 
-pub(crate) async fn call_flow(s: &AppState, path: &str, user: Option<&crate::rbac::AuthUser>, body: Value) -> Result<Value, CallError> {
+pub(crate) async fn call_flow(
+    s: &AppState,
+    path: &str,
+    user: Option<&crate::rbac::AuthUser>,
+    body: Value,
+) -> Result<Value, CallError> {
     let Some(base) = s.cfg.flow_url.as_ref() else {
-        return Err(CallError { status: 503, message: "Le moteur SOLOB Flow n'est pas démarré.".into() });
+        return Err(CallError {
+            status: 503,
+            message: "Le moteur SOLOB Flow n'est pas démarré.".into(),
+        });
     };
-    let url = format!("{}/{}", base.trim_end_matches('/'), path.trim_start_matches('/'));
-    let mut req = s.http.post(url)
+    let url = format!(
+        "{}/{}",
+        base.trim_end_matches('/'),
+        path.trim_start_matches('/')
+    );
+    let mut req = s
+        .http
+        .post(url)
         .header("x-solob-service-secret", &s.cfg.service_secret)
         .timeout(Duration::from_secs(20))
         .json(&body);
     if let Some(u) = user {
-        req = req.header("x-solob-user-id", &u.id).header("x-solob-user-role", &u.role).header("x-solob-user-email", &u.email);
+        req = req
+            .header("x-solob-user-id", &u.id)
+            .header("x-solob-user-role", &u.role)
+            .header("x-solob-user-email", &u.email);
     }
     let res = match req.send().await {
         Ok(r) => r,
-        Err(_) => return Err(CallError { status: 502, message: "Le moteur SOLOB Flow ne répond pas.".into() }),
+        Err(_) => {
+            return Err(CallError {
+                status: 502,
+                message: "Le moteur SOLOB Flow ne répond pas.".into(),
+            })
+        }
     };
     let status = res.status().as_u16();
     let text = res.text().await.unwrap_or_default();
     let v: Value = serde_json::from_str(&text).unwrap_or(json!({"ok": false}));
     if !(200..300).contains(&status) {
-        let message = v["error"]["message"].as_str().unwrap_or("L'opération n'a pas abouti.").to_string();
+        let message = v["error"]["message"]
+            .as_str()
+            .unwrap_or("L'opération n'a pas abouti.")
+            .to_string();
         return Err(CallError { status, message });
     }
     Ok(v)
 }
 
-fn refuse(s: &AppState, issued: &site::Issued, user: Option<&crate::rbac::AuthUser>) -> Option<Response> {
-    let ok = user.map(|u| u.is_active && INBOX_ROLES.contains(&u.role.as_str())).unwrap_or(false);
+fn refuse(
+    s: &AppState,
+    issued: &site::Issued,
+    user: Option<&crate::rbac::AuthUser>,
+) -> Option<Response> {
+    let ok = user
+        .map(|u| u.is_active && INBOX_ROLES.contains(&u.role.as_str()))
+        .unwrap_or(false);
     if ok {
         return None;
     }
     let (status, msg) = if user.is_none() {
-        (StatusCode::UNAUTHORIZED, "Connectez-vous avec un compte relecteur, opérateur, administrateur ou comptabilité.")
+        (
+            StatusCode::UNAUTHORIZED,
+            "Connectez-vous avec un compte relecteur, opérateur, administrateur ou comptabilité.",
+        )
     } else {
-        (StatusCode::FORBIDDEN, "Ce compte ne peut pas ouvrir la file d'approbation.")
+        (
+            StatusCode::FORBIDDEN,
+            "Ce compte ne peut pas ouvrir la file d'approbation.",
+        )
     };
     let main = format!(
         "<article class=\"sheet\"><div class=\"wrap\"><h1>Approbations</h1><p class=\"err\">{}</p><p><a class=\"btn\" href=\"/login\">Connexion</a></p></div></article>",
         ui::esc(msg)
     );
-    Some(render(&s.cfg, status, issued, user, "Approbations — SOLOB", &main, None))
+    Some(render(
+        &s.cfg,
+        status,
+        issued,
+        user,
+        "Approbations — SOLOB",
+        &main,
+        None,
+    ))
 }
 
 fn render(
@@ -426,10 +848,15 @@ fn render(
     main: &str,
     extra: Option<axum::http::HeaderValue>,
 ) -> Response {
-    let body = site::document(title, "staffing", &issued.token, user, main)
-        .replace("</body>", "<script src=\"/static/flow.js\" defer></script></body>");
+    let body = site::document(title, "staffing", &issued.token, user, main).replace(
+        "</body>",
+        "<script src=\"/static/flow.js\" defer></script></body>",
+    );
     let mut res = site::page(status, cfg, body, issued);
-    res.headers_mut().insert(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
     if let Some(c) = extra {
         res.headers_mut().append(header::SET_COOKIE, c);
     }
@@ -438,22 +865,32 @@ fn render(
 
 fn json_response(status: StatusCode, v: Value) -> Response {
     let mut res = (status, Json(v)).into_response();
-    res.headers_mut().insert(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
     res
 }
 
 fn flow_cookie(_cfg: &crate::config::Config, token: &str) -> Result<axum::http::HeaderValue, ()> {
     axum::http::HeaderValue::from_str(&format!(
         "{FLOW_COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200"
-    )).map_err(|_| ())
+    ))
+    .map_err(|_| ())
 }
 
 fn flow_token(hm: &HeaderMap) -> Option<String> {
-    h::parse_cookies(hm).get(FLOW_COOKIE).cloned().filter(|t| token_ok(t))
+    h::parse_cookies(hm)
+        .get(FLOW_COOKIE)
+        .cloned()
+        .filter(|t| token_ok(t))
 }
 
 fn token_ok(token: &str) -> bool {
-    (20..=200).contains(&token.len()) && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    (20..=200).contains(&token.len())
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 fn id_ok(id: &str) -> bool {
@@ -461,12 +898,17 @@ fn id_ok(id: &str) -> bool {
 }
 
 fn wants_json(hm: &HeaderMap) -> bool {
-    hm.get(header::ACCEPT).and_then(|v| v.to_str().ok()).map(|s| s.contains("application/json")).unwrap_or(false)
+    hm.get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.contains("application/json"))
+        .unwrap_or(false)
 }
 
 async fn flow_ready(s: &AppState) -> Result<bool, AppError> {
-    let ok: bool = sqlx::query_scalar("SELECT to_regclass('public.flow_access_sessions') IS NOT NULL")
-        .fetch_one(&s.pool).await?;
+    let ok: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.flow_access_sessions') IS NOT NULL")
+            .fetch_one(&s.pool)
+            .await?;
     Ok(ok)
 }
 
@@ -483,7 +925,11 @@ struct FlowRow {
 }
 
 fn score_text(row: &FlowRow) -> String {
-    row.context.get("score_percent").and_then(|v| v.as_f64()).map(|n| format!("{n:.2} %")).unwrap_or_else(|| "—".into())
+    row.context
+        .get("score_percent")
+        .and_then(|v| v.as_f64())
+        .map(|n| format!("{n:.2} %"))
+        .unwrap_or_else(|| "—".into())
 }
 
 fn summary(row: &FlowRow) -> String {
@@ -589,7 +1035,9 @@ fn missing_item() -> String {
 }
 
 fn email_main(csrf: &str, err: Option<&str>) -> String {
-    let err = err.map(|m| format!("<p class=\"err\" role=\"alert\">{}</p>", ui::esc(m))).unwrap_or_default();
+    let err = err
+        .map(|m| format!("<p class=\"err\" role=\"alert\">{}</p>", ui::esc(m)))
+        .unwrap_or_default();
     format!(
         "<article class=\"sheet\"><div class=\"wrap\" id=\"flow-status\"><p class=\"eyebrow\">Staffing</p>\
 <h1>Suivi de candidature</h1>\
@@ -605,7 +1053,9 @@ fn email_main(csrf: &str, err: Option<&str>) -> String {
 }
 
 fn code_main(csrf: &str, email: &str, err: Option<&str>) -> String {
-    let err = err.map(|m| format!("<p class=\"note\" role=\"status\">{}</p>", ui::esc(m))).unwrap_or_default();
+    let err = err
+        .map(|m| format!("<p class=\"note\" role=\"status\">{}</p>", ui::esc(m)))
+        .unwrap_or_default();
     format!(
         "<article class=\"sheet\"><div class=\"wrap\" id=\"flow-status\"><p class=\"eyebrow\">Staffing</p>\
 <h1>Code à usage unique</h1>{err}\
@@ -622,22 +1072,48 @@ fn code_main(csrf: &str, email: &str, err: Option<&str>) -> String {
 }
 
 fn status_main(csrf: &str, row: &FlowRow, err: Option<&str>) -> String {
-    let err = err.map(|m| format!("<p class=\"err\" role=\"alert\">{}</p>", ui::esc(m))).unwrap_or_default();
-    let verified = if row.context.get("language_verified").and_then(|v| v.as_bool()).unwrap_or(false) { "oui" } else { "non" };
+    let err = err
+        .map(|m| format!("<p class=\"err\" role=\"alert\">{}</p>", ui::esc(m)))
+        .unwrap_or_default();
+    let verified = if row
+        .context
+        .get("language_verified")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        "oui"
+    } else {
+        "non"
+    };
     let score = score_text(row);
-    let code = row.context.get("language_code").and_then(|v| v.as_str()).unwrap_or("—");
-    let task = row.context.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
+    let code = row
+        .context
+        .get("language_code")
+        .and_then(|v| v.as_str())
+        .unwrap_or("—");
+    let task = row
+        .context
+        .get("task_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let task_line = if task.is_empty() {
         String::new()
     } else {
         format!("<p>Tâche : <code>{}</code></p>", ui::esc(task))
     };
-    let remaining = row.context.get("attempts_remaining").and_then(|v| v.as_i64());
+    let remaining = row
+        .context
+        .get("attempts_remaining")
+        .and_then(|v| v.as_i64());
     let attempts = match remaining {
         Some(n) => format!("<p>Tentatives restantes : <strong>{n}</strong> sur 2.</p>"),
         None => "<p>Deux tentatives au plus. Le refus automatique n'intervient qu'après le second échec.</p>".into(),
     };
-    let form = if row.step == "await_test" { test_form(csrf, row) } else { String::new() };
+    let form = if row.step == "await_test" {
+        test_form(csrf, row)
+    } else {
+        String::new()
+    };
     format!(
         "<article class=\"sheet\"><div class=\"wrap\" id=\"flow-status\"><p class=\"eyebrow\">Staffing</p>\
 <h1>Votre candidature</h1>{err}\
@@ -686,7 +1162,9 @@ fn test_form(csrf: &str, row: &FlowRow) -> String {
 }
 
 fn inbox_main(csrf: &str, rows: &[FlowRow], err: Option<&str>, role: &str) -> String {
-    let err = err.map(|m| format!("<p class=\"err\">{}</p>", ui::esc(m))).unwrap_or_default();
+    let err = err
+        .map(|m| format!("<p class=\"err\">{}</p>", ui::esc(m)))
+        .unwrap_or_default();
     let pending = rows.iter().filter(|r| r.status == "waiting_human").count();
     let mut cards = String::new();
     if rows.is_empty() {
@@ -705,8 +1183,21 @@ fn inbox_main(csrf: &str, rows: &[FlowRow], err: Option<&str>, role: &str) -> St
 }
 
 fn card(csrf: &str, row: &FlowRow, role: &str) -> String {
-    let verified = if row.context.get("language_verified").and_then(|v| v.as_bool()).unwrap_or(false) { "oui" } else { "non" };
-    let code = row.context.get("language_code").and_then(|v| v.as_str()).unwrap_or("—");
+    let verified = if row
+        .context
+        .get("language_verified")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        "oui"
+    } else {
+        "non"
+    };
+    let code = row
+        .context
+        .get("language_code")
+        .and_then(|v| v.as_str())
+        .unwrap_or("—");
     let score = score_text(row);
     let form = action_form(csrf, row, role);
     format!(
@@ -748,7 +1239,9 @@ fn action_form(csrf: &str, row: &FlowRow, role: &str) -> String {
 }
 
 fn finance_form(csrf: &str, id: &str, can_approve: bool, current: Option<i64>) -> String {
-    let shown = current.map(|n| format!("<p>Montant actuel : <strong>{n}</strong> cents USD.</p>")).unwrap_or_default();
+    let shown = current
+        .map(|n| format!("<p>Montant actuel : <strong>{n}</strong> cents USD.</p>"))
+        .unwrap_or_default();
     let buttons = if can_approve {
         let modify = if current.is_some() {
             "<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"modify_amount\">Modifier le montant</button>\
@@ -817,7 +1310,9 @@ fn decision_form(csrf: &str, id: &str) -> String {
 }
 
 fn detail_main(csrf: &str, row: &FlowRow, err: Option<&str>, role: &str) -> String {
-    let err = err.map(|m| format!("<p class=\"err\" role=\"alert\">{}</p>", ui::esc(m))).unwrap_or_default();
+    let err = err
+        .map(|m| format!("<p class=\"err\" role=\"alert\">{}</p>", ui::esc(m)))
+        .unwrap_or_default();
     let form = action_form(csrf, row, role);
     format!(
         "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Staffing</p>\
@@ -832,7 +1327,13 @@ fn detail_main(csrf: &str, row: &FlowRow, err: Option<&str>, role: &str) -> Stri
     )
 }
 
-async fn detail_or_error(s: &AppState, csrf: &str, id: &str, err: Option<&str>, role: &str) -> Result<String, AppError> {
+async fn detail_or_error(
+    s: &AppState,
+    csrf: &str,
+    id: &str,
+    err: Option<&str>,
+    role: &str,
+) -> Result<String, AppError> {
     Ok(match load_instance(s, id).await? {
         Some(row) => detail_main(csrf, &row, err, role),
         None => missing_item(),
@@ -853,7 +1354,10 @@ async fn finish_redeem(
             let token = v["sessionToken"].as_str().unwrap_or("");
             let cookie = flow_cookie(&s.cfg, token).ok();
             if json_mode {
-                let mut res = json_response(StatusCode::OK, json!({"ok": true, "reload": true, "message": "Dossier ouvert."}));
+                let mut res = json_response(
+                    StatusCode::OK,
+                    json!({"ok": true, "reload": true, "message": "Dossier ouvert."}),
+                );
                 if let Some(c) = cookie {
                     res.headers_mut().insert(header::SET_COOKIE, c);
                 }
@@ -868,9 +1372,20 @@ async fn finish_redeem(
         Err(e) => {
             let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY);
             if json_mode {
-                return Ok(json_response(status, json!({"ok": false, "message": e.message})));
+                return Ok(json_response(
+                    status,
+                    json!({"ok": false, "message": e.message}),
+                ));
             }
-            Ok(render(&s.cfg, status, issued, user.as_ref(), "Suivi — SOLOB", &code_main(&issued.token, email, Some(&e.message)), None))
+            Ok(render(
+                &s.cfg,
+                status,
+                issued,
+                user.as_ref(),
+                "Suivi — SOLOB",
+                &code_main(&issued.token, email, Some(&e.message)),
+                None,
+            ))
         }
     }
 }

@@ -12,7 +12,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Json
 
 from . import handlers
-from .definition import DEFINITIONS, SALES, STAFFING
+from .definition import DEFINITIONS, SALES, STAFFING, load_stored, sync
 from .engine import Instance, after_handler, decide, wakeup
 from .errors import FlowError
 
@@ -182,7 +182,12 @@ def _reclaim(conn) -> None:
         )
 
 
-def _defn(inst: Instance):
+def _defn(inst: Instance, conn=None):
+    """Use the version stored for this run. The current file is only the fallback."""
+    if conn is not None:
+        stored = load_stored(conn, inst.definition_key, inst.definition_version)
+        if stored is not None:
+            return stored
     try:
         return DEFINITIONS[inst.definition_key]
     except KeyError as e:
@@ -199,6 +204,7 @@ def _open_approval(conn, inst: Instance) -> None:
 
 
 def drive(conn, instance_id: str) -> dict:
+    sync(conn)
     _reclaim(conn)
     for _ in range(12):
         claimed = _claim(conn, instance_id)
@@ -212,7 +218,7 @@ def drive(conn, instance_id: str) -> dict:
                     conn.execute("UPDATE step_jobs SET status='done', updated_at=now() WHERE id=%s", (job_id,))
                     continue
                 outcome = handlers.run(conn, handler_name, inst)
-                new_inst = after_handler(_defn(inst), inst, outcome)
+                new_inst = after_handler(_defn(inst, conn), inst, outcome)
                 _save(conn, new_inst)
                 _event(conn, inst.id, step_key, "handler_completed", None, None, {"next": new_inst.current_step})
                 _event(conn, inst.id, new_inst.current_step, "step_entered", None, None, {})
@@ -246,11 +252,12 @@ def drive(conn, instance_id: str) -> dict:
 
 
 def _claim(conn, instance_id: str):
+    """Claim the current system step with SKIP LOCKED so two workers do not take the same job."""
     with conn.transaction():
-        inst = _load(conn, instance_id, lock=True)
+        inst = _load(conn, instance_id, lock=False)
         if inst is None:
             return None
-        step = _defn(inst).step(inst.current_step)
+        step = _defn(inst, conn).step(inst.current_step)
         if step.kind != "system" or not step.handler:
             return None
         key = f"{inst.id}:{step.key}"
@@ -260,7 +267,7 @@ def _claim(conn, instance_id: str):
                ON CONFLICT (idempotency_key) DO NOTHING""",
             (inst.id, step.key, key),
         )
-        job = conn.execute("SELECT * FROM step_jobs WHERE idempotency_key=%s FOR UPDATE", (key,)).fetchone()
+        job = conn.execute("SELECT * FROM step_jobs WHERE idempotency_key=%s", (key,)).fetchone()
         if job["status"] == "done":
             # The step is still the current one, so the previous completion did not advance it.
             conn.execute(
@@ -276,7 +283,11 @@ def _claim(conn, instance_id: str):
             return None
         claimed = conn.execute(
             """UPDATE step_jobs SET status='running', attempts=attempts+1, locked_at=now(), locked_by=%s, updated_at=now()
-               WHERE id=%s AND status='pending' AND available_at <= now()
+               WHERE id = (
+                 SELECT id FROM step_jobs
+                 WHERE id=%s AND status='pending' AND available_at <= now()
+                 FOR UPDATE SKIP LOCKED
+               )
                RETURNING id""",
             (LOCK_OWNER, job["id"]),
         ).fetchone()
@@ -884,6 +895,9 @@ def apply_command(conn, *, command: str, instance_id: str | None, access_token: 
                 raise FlowError(400, "INVALID_AMOUNT", "Le montant doit être un entier de cents, saisi par une personne.")
             body = modify_amount(conn, instance_id, amount_cents, reason or "", actor or {})
             status = 200
+        elif command == "retry_step":
+            body = retry_dead_step(conn, (answers or {}).get("jobId"), actor or {})
+            status = 200
         else:
             raise FlowError(400, "UNKNOWN_COMMAND", "Commande inconnue.")
     except FlowError as e:
@@ -909,9 +923,78 @@ def _remember(conn, key: str, instance_id, command: str, status: int, body: dict
         log.exception("idempotency write failed")
 
 
-def kick_pending(conn, limit: int = 5) -> int:
-    """Start talent inquiries that never entered the flow, then resume system steps."""
+def fire_timers(conn, limit: int = 20) -> int:
+    """Mark due timers as fired. Reminders stay held: nothing is sent."""
     n = 0
+    with conn.transaction():
+        rows = conn.execute(
+            """SELECT id, instance_id, kind FROM timers
+               WHERE fired_at IS NULL AND wake_at <= now()
+               ORDER BY wake_at, id
+               FOR UPDATE SKIP LOCKED
+               LIMIT %s""",
+            (limit,),
+        ).fetchall()
+        for row in rows:
+            conn.execute("UPDATE timers SET fired_at=now() WHERE id=%s AND fired_at IS NULL", (row["id"],))
+            _event(
+                conn, row["instance_id"], "timer", "timer_fired", None, None,
+                {"timerId": row["id"], "kind": row["kind"], "held": True, "note": "Le minuteur est échu. Aucun message n'est envoyé."},
+            )
+            n += 1
+    return n
+
+
+def retry_dead_step(conn, job_id, actor: dict) -> dict:
+    """An administrator puts a dead step back on the queue. It does not approve anything."""
+    if not actor or actor.get("role") != "admin" or not actor.get("id"):
+        raise FlowError(403, "ADMIN_REQUIRED", "Seul un administrateur peut relancer une étape en échec.")
+    if isinstance(job_id, bool) or job_id is None:
+        raise FlowError(400, "JOB_REQUIRED", "L'étape à relancer est requise.")
+    if isinstance(job_id, str) and job_id.isdigit():
+        job_id = int(job_id)
+    if not isinstance(job_id, int) or job_id < 1:
+        raise FlowError(400, "JOB_REQUIRED", "L'étape à relancer est requise.")
+    row = conn.execute("SELECT role, is_active FROM users WHERE id=%s", (actor["id"],)).fetchone()
+    if not row or not row["is_active"] or row["role"] != "admin":
+        raise FlowError(403, "ADMIN_REQUIRED", "Seul un administrateur peut relancer une étape en échec.")
+    instance_id = None
+    with conn.transaction():
+        job = conn.execute("SELECT * FROM step_jobs WHERE id=%s FOR UPDATE", (job_id,)).fetchone()
+        if not job or job["status"] != "dead":
+            raise FlowError(409, "STEP_NOT_DEAD", "Cette étape n'est pas en échec.")
+        instance_id = job["instance_id"]
+        conn.execute(
+            """UPDATE step_jobs
+               SET status='pending', attempts=0, last_error=NULL, locked_at=NULL, locked_by=NULL,
+                   available_at=now(), updated_at=now()
+               WHERE id=%s""",
+            (job_id,),
+        )
+        conn.execute(
+            "UPDATE workflow_runs SET status='running', updated_at=now() WHERE id=%s AND status='failed'",
+            (instance_id,),
+        )
+        _event(
+            conn, instance_id, job["step"], "step_retried", actor["id"], "admin",
+            {"jobId": job_id}, before={"status": "dead"}, after={"status": "pending"},
+        )
+        handlers._audit(
+            conn, actor["id"], "admin", "STEP_RETRIED", "FLOW_STEP", str(job_id), "SUCCESS",
+            {"instanceId": instance_id, "step": job["step"]},
+            before={"status": "dead"}, after={"status": "pending"},
+        )
+    return drive(conn, instance_id)
+
+
+def kick_pending(conn, limit: int = 5) -> int:
+    """Start talent inquiries, fire due timers, then resume system steps."""
+    n = 0
+    try:
+        sync(conn)
+        n += fire_timers(conn, limit)
+    except Exception:
+        log.exception("flow schedule failed")
     rows = conn.execute(
         """SELECT i.id FROM public_inquiries i
            WHERE i.kind='talent' AND i.service='staffing'

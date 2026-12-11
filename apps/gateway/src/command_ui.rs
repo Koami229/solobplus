@@ -1,36 +1,203 @@
-//! Command centre: runs, failed steps, AI calls. Counts only, no dossier text.
-use crate::{app::AppState, error::AppError, site, ui};
-use axum::{extract::State, http::{HeaderMap, StatusCode}, response::Response};
+//! Command centre: runs, failed steps, AI calls. Counts and retry handles, no dossier text.
+use crate::{app::AppState, crypto, error::AppError, flow_ui, site, ui};
+use axum::{
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Redirect, Response},
+    Form,
+};
+use serde_json::json;
+use std::collections::HashMap;
 
 const ROLES: &[&str] = &["reviewer", "operator", "admin", "finance"];
 
 pub async fn page(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
     let issued = site::issue_csrf(&s.cfg, &hm);
     let user = site::viewer(&s, &hm).await?;
-    let allowed = user.as_ref().map(|u| u.is_active && ROLES.contains(&u.role.as_str())).unwrap_or(false);
+    let allowed = user
+        .as_ref()
+        .map(|u| u.is_active && ROLES.contains(&u.role.as_str()))
+        .unwrap_or(false);
     if !allowed {
-        let msg = if user.is_none() { "Connectez-vous pour le centre de commande." } else { "Ce compte ne peut pas ouvrir le centre de commande." };
-        let status = if user.is_none() { StatusCode::UNAUTHORIZED } else { StatusCode::FORBIDDEN };
+        let msg = if user.is_none() {
+            "Connectez-vous pour le centre de commande."
+        } else {
+            "Ce compte ne peut pas ouvrir le centre de commande."
+        };
+        let status = if user.is_none() {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::FORBIDDEN
+        };
         let main = format!("<article class=\"sheet\"><div class=\"wrap\"><h1>Centre de commande</h1><p class=\"err\">{}</p></div></article>", ui::esc(msg));
         return Ok(render(&s, status, &issued, user.as_ref(), &main));
     }
-    let mut tx = crate::db::staff_tx(&s.pool).await?;
-    let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM workflow_runs").fetch_one(&mut *tx).await.unwrap_or(0);
-    let dead: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM step_jobs WHERE status='dead'").fetch_one(&mut *tx).await.unwrap_or(0);
-    let calls: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_calls").fetch_one(&mut *tx).await.unwrap_or(0);
-    tx.commit().await?;
-    let main = format!(
-        "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Plateforme</p><h1>Centre de commande</h1>\
-<p>Exécutions : <strong>{runs}</strong>.</p>\
-<p>Étapes en échec : <strong>{dead}</strong>.</p>\
-<p>Appels d'écriture : <strong>{calls}</strong>.</p>\
-<p class=\"note\">Les métriques brutes sont sur le service flow, chemin /metrics. Cette page ne montre pas le contenu des dossiers.</p></div></article>"
-    );
+    let role = user.as_ref().map(|u| u.role.as_str()).unwrap_or("");
+    let main = centre(&s, &issued.token, role, None).await?;
     Ok(render(&s, StatusCode::OK, &issued, user.as_ref(), &main))
 }
 
-fn render(s: &AppState, status: StatusCode, issued: &site::Issued, user: Option<&crate::rbac::AuthUser>, main: &str) -> Response {
-    let mut res = site::page(status, &s.cfg, site::document("Centre de commande — SOLOB", "core", &issued.token, user, main), issued);
-    res.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+pub async fn retry_post(
+    State(s): State<AppState>,
+    hm: HeaderMap,
+    Form(f): Form<HashMap<String, String>>,
+) -> Result<Response, AppError> {
+    let issued = site::issue_csrf(&s.cfg, &hm);
+    let user = site::viewer(&s, &hm).await?;
+    let Some(u) = user.as_ref() else {
+        return Ok(render(&s, StatusCode::UNAUTHORIZED, &issued, None, "<article class=\"sheet\"><div class=\"wrap\"><h1>Centre de commande</h1><p class=\"err\">Connectez-vous pour le centre de commande.</p></div></article>"));
+    };
+    if !u.is_active || u.role != "admin" {
+        return Ok(render(
+            &s,
+            StatusCode::FORBIDDEN,
+            &issued,
+            Some(u),
+            &centre(
+                &s,
+                &issued.token,
+                &u.role,
+                Some("Seul un administrateur peut relancer une étape en échec."),
+            )
+            .await?,
+        ));
+    }
+    if let Err(e) = site::check_csrf(&s.cfg, &hm, f.get("csrf").map(String::as_str).unwrap_or("")) {
+        return Ok((
+            StatusCode::from_u16(e.status).unwrap_or(StatusCode::FORBIDDEN),
+            e.message,
+        )
+            .into_response());
+    }
+    let raw = f.get("job_id").map(|v| v.trim()).unwrap_or("");
+    let Ok(job_id) = raw.parse::<i64>() else {
+        return Ok(render(
+            &s,
+            StatusCode::BAD_REQUEST,
+            &issued,
+            Some(u),
+            &centre(
+                &s,
+                &issued.token,
+                "admin",
+                Some("L'étape à relancer est requise."),
+            )
+            .await?,
+        ));
+    };
+    if job_id < 1 {
+        return Ok(render(
+            &s,
+            StatusCode::BAD_REQUEST,
+            &issued,
+            Some(u),
+            &centre(
+                &s,
+                &issued.token,
+                "admin",
+                Some("L'étape à relancer est requise."),
+            )
+            .await?,
+        ));
+    }
+    let idem = crypto::random_hex(8);
+    let call = flow_ui::call_flow(
+        &s,
+        "/v1/commands",
+        Some(u),
+        json!({
+            "command": "retry_step",
+            "answers": {"jobId": job_id},
+            "idempotencyKey": format!("retry:{job_id}:{idem}"),
+        }),
+    )
+    .await;
+    match call {
+        Ok(_) => Ok(Redirect::to("/commande").into_response()),
+        Err(e) => Ok(render(
+            &s,
+            StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY),
+            &issued,
+            Some(u),
+            &centre(&s, &issued.token, "admin", Some(&e.message)).await?,
+        )),
+    }
+}
+
+async fn centre(
+    s: &AppState,
+    csrf: &str,
+    role: &str,
+    err: Option<&str>,
+) -> Result<String, AppError> {
+    let mut tx = crate::db::staff_tx(&s.pool).await?;
+    let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM workflow_runs")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap_or(0);
+    let dead: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM step_jobs WHERE status='dead'")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap_or(0);
+    let calls: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_calls")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap_or(0);
+    let mut failed = String::new();
+    if role == "admin" {
+        let rows = sqlx::query("SELECT id, step, COALESCE(last_error,'') AS last_error FROM step_jobs WHERE status='dead' ORDER BY updated_at DESC LIMIT 20")
+            .fetch_all(&mut *tx).await.unwrap_or_default();
+        if rows.is_empty() {
+            failed.push_str("<p>Aucune étape en échec à relancer.</p>");
+        }
+        for row in rows {
+            use sqlx::Row;
+            let id: i64 = row.try_get("id").unwrap_or(0);
+            let step: String = row.try_get("step").unwrap_or_default();
+            let error: String = row.try_get("last_error").unwrap_or_default();
+            let short: String = error.chars().take(180).collect();
+            failed.push_str(&format!(
+                "<form method=\"post\" action=\"/commande\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"job_id\" value=\"{id}\"><p>Étape <code>{}</code> — {}</p><button class=\"btn\" type=\"submit\">Relancer</button></form>",
+                ui::esc(csrf), ui::esc(&step), ui::esc(&short)
+            ));
+        }
+    }
+    tx.commit().await?;
+    let err = err
+        .map(|m| format!("<p class=\"err\" role=\"alert\">{}</p>", ui::esc(m)))
+        .unwrap_or_default();
+    Ok(format!(
+        "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Plateforme</p><h1>Centre de commande</h1>{err}\
+<p>Exécutions : <strong>{runs}</strong>.</p>\
+<p>Étapes en échec : <strong>{dead}</strong>.</p>\
+<p>Appels d'écriture : <strong>{calls}</strong>.</p>\
+{failed}\
+<p class=\"note\">Les métriques brutes sont sur le service flow, chemin /metrics. Cette page ne montre pas le contenu des dossiers. Seul un administrateur relance une étape en échec. Aucun message retenu n'est envoyé.</p></div></article>"
+    ))
+}
+
+fn render(
+    s: &AppState,
+    status: StatusCode,
+    issued: &site::Issued,
+    user: Option<&crate::rbac::AuthUser>,
+    main: &str,
+) -> Response {
+    let mut res = site::page(
+        status,
+        &s.cfg,
+        site::document(
+            "Centre de commande — SOLOB",
+            "core",
+            &issued.token,
+            user,
+            main,
+        ),
+        issued,
+    );
+    res.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
     res
 }
