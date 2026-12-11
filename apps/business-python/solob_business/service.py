@@ -233,7 +233,8 @@ class BusinessService:
             notify(c, p["client_user_id"], "PROJECT_STATUS", "Statut du projet mis à jour : " + ns,
                    'Votre projet "' + p["title"] + '" est passé de ' + p["status"] + " à " + ns + ".")
             audit(c, actor, "PROJECT_STATUS_TRANSITIONED", "PROJECT", pid, "SUCCESS",
-                  {"previousStatus": p["status"], "newStatus": ns, "operatorNotes": opt(body, "operatorNotes")})
+                  {"previousStatus": p["status"], "newStatus": ns, "operatorNotes": opt(body, "operatorNotes")},
+                  before={"status": p["status"]}, after={"status": ns})
             return one(c, "SELECT * FROM business_projects WHERE id=%s", pid)
         return self.db.tx(run)
 
@@ -677,7 +678,8 @@ class BusinessService:
                   ns, mode, actor.id, note, cid)
             audit(c, actor, "COMPENSATION_STATUS_UPDATED", "COMPENSATION", cid, "SUCCESS", {
                 "previousStatus": prev, "newStatus": ns, "providerMode": mode, "amountCents": cur["amount_minor"],
-            })
+            }, before={"paymentStatus": prev, "amountMinor": cur["amount_minor"]},
+               after={"paymentStatus": ns, "amountMinor": cur["amount_minor"]})
             return one(c, "SELECT * FROM compensation_records WHERE id=%s", cid)
         return self.db.tx(run)
 

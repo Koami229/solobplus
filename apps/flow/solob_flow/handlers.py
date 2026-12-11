@@ -404,10 +404,15 @@ def _notify(conn, user_id: str, category: str, title: str, message: str) -> None
     )
 
 
-def _audit(conn, actor_id, actor_role, action, target_type, target_id, status, meta) -> None:
+def _audit(conn, actor_id, actor_role, action, target_type, target_id, status, meta, before=None, after=None) -> None:
     conn.execute(
         """INSERT INTO audit_events
-           (id, actor_user_id, actor_role, pillar, action, target_type, target_id, status, redacted_metadata_json)
-           VALUES (%s,%s,%s,'business',%s,%s,%s,%s,%s)""",
-        (new_id("aud"), actor_id, actor_role, action, target_type, target_id, status, Json(meta)),
+           (id, actor_user_id, actor_role, pillar, action, target_type, target_id, status,
+            redacted_metadata_json, before_state, after_state)
+           VALUES (%s,%s,%s,'business',%s,%s,%s,%s,%s,%s,%s)""",
+        (
+            new_id("aud"), actor_id, actor_role, action, target_type, target_id, status, Json(meta),
+            None if before is None else Json(before),
+            None if after is None else Json(after),
+        ),
     )

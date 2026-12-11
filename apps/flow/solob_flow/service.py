@@ -70,11 +70,17 @@ def _save(conn, inst: Instance) -> None:
     )
 
 
-def _event(conn, instance_id: str, step: str, event_type: str, actor_id, actor_role, payload: dict | None = None) -> None:
+def _json_state(value):
+    return None if value is None else Json(value)
+
+
+def _event(conn, instance_id: str, step: str, event_type: str, actor_id, actor_role, payload: dict | None = None,
+           before=None, after=None) -> None:
     conn.execute(
-        """INSERT INTO step_runs (instance_id, step, event_type, actor_id, actor_role, payload)
-           VALUES (%s,%s,%s,%s,%s,%s)""",
-        (instance_id, step, event_type, actor_id, actor_role, Json(payload or {})),
+        """INSERT INTO step_runs
+           (instance_id, step, event_type, actor_id, actor_role, payload, before_state, after_state)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (instance_id, step, event_type, actor_id, actor_role, Json(payload or {}), _json_state(before), _json_state(after)),
     )
 
 
@@ -369,7 +375,7 @@ def set_amount(conn, instance_id: str, amount_cents: int, actor: dict) -> dict:
         if inst.current_step != "finance_amount":
             raise FlowError(409, "NOT_WAITING_FINANCE", "Le montant se saisit quand le dossier attend la comptabilité.")
         revised = conn.execute(
-            "SELECT 1 FROM flow_amount_revisions WHERE instance_id=%s LIMIT 1",
+            "SELECT 1 FROM flow_amount_revisions WHERE instance_id=%s AND change_kind='modify' LIMIT 1",
             (instance_id,),
         ).fetchone()
         if revised:
@@ -380,6 +386,10 @@ def set_amount(conn, instance_id: str, amount_cents: int, actor: dict) -> dict:
             )
         purpose = _amount_purpose(inst)
         ctx = dict(inst.context)
+        previous = ctx.get("amount_minor")
+        previous_int = None if previous is None else int(previous)
+        if previous_int == amount_cents:
+            return view(conn, instance_id)
         ctx["amount_minor"] = amount_cents
         ctx["currency"] = "USD"
         ctx["amount_entered_by"] = actor["id"]
@@ -401,11 +411,46 @@ def set_amount(conn, instance_id: str, amount_cents: int, actor: dict) -> dict:
                 actor["id"],
             ),
         )
-        _event(conn, instance_id, "finance_amount", "amount_entered", actor["id"], actor["role"], {"currency": "USD", "amountMinor": amount_cents})
-        handlers._audit(
-            conn, actor["id"], actor["role"], "AMOUNT_ENTERED", "FLOW_INSTANCE", instance_id, "SUCCESS",
-            {"currency": "USD", "amountMinor": amount_cents, "purpose": purpose},
-        )
+        before_state = None if previous_int is None else {"amountMinor": previous_int, "currency": "USD"}
+        after_state = {"amountMinor": amount_cents, "currency": "USD"}
+        if previous_int is not None:
+            conn.execute(
+                """INSERT INTO flow_amount_revisions
+                   (id, instance_id, purpose, previous_amount_minor, new_amount_minor, currency,
+                    reason, actor_id, actor_role, approval_revoked, change_kind)
+                   VALUES (%s,%s,%s,%s,%s,'USD',%s,%s,%s,FALSE,'set')""",
+                (
+                    handlers.new_id("amr"),
+                    instance_id,
+                    purpose,
+                    previous_int,
+                    amount_cents,
+                    "Correction de la saisie initiale.",
+                    actor["id"],
+                    actor["role"],
+                ),
+            )
+            _event(
+                conn, instance_id, "finance_amount", "amount_corrected", actor["id"], actor["role"],
+                {"currency": "USD", "previousAmountMinor": previous_int, "amountMinor": amount_cents, "purpose": purpose},
+                before=before_state, after=after_state,
+            )
+            handlers._audit(
+                conn, actor["id"], actor["role"], "AMOUNT_CORRECTED", "FLOW_INSTANCE", instance_id, "SUCCESS",
+                {"currency": "USD", "previousAmountMinor": previous_int, "amountMinor": amount_cents, "purpose": purpose},
+                before=before_state, after=after_state,
+            )
+        else:
+            _event(
+                conn, instance_id, "finance_amount", "amount_entered", actor["id"], actor["role"],
+                {"currency": "USD", "amountMinor": amount_cents, "purpose": purpose},
+                after=after_state,
+            )
+            handlers._audit(
+                conn, actor["id"], actor["role"], "AMOUNT_ENTERED", "FLOW_INSTANCE", instance_id, "SUCCESS",
+                {"currency": "USD", "amountMinor": amount_cents, "purpose": purpose},
+                after=after_state,
+            )
     return view(conn, instance_id)
 
 
@@ -523,8 +568,8 @@ def modify_amount(conn, instance_id: str, amount_cents: int, reason: str, actor:
         conn.execute(
             """INSERT INTO flow_amount_revisions
                (id, instance_id, purpose, previous_amount_minor, new_amount_minor, currency,
-                reason, actor_id, actor_role, approval_revoked)
-               VALUES (%s,%s,%s,%s,%s,'USD',%s,%s,%s,%s)""",
+                reason, actor_id, actor_role, approval_revoked, change_kind)
+               VALUES (%s,%s,%s,%s,%s,'USD',%s,%s,%s,%s,'modify')""",
             (
                 handlers.new_id("amr"),
                 instance_id,
@@ -571,7 +616,10 @@ def modify_amount(conn, instance_id: str, amount_cents: int, reason: str, actor:
             "approvalRevoked": approval_in_force,
             "purpose": purpose,
         }
-        _event(conn, instance_id, previous_step, "amount_modified", actor["id"], actor["role"], payload)
+        amount_before = {"amountMinor": previous, "currency": "USD", "step": previous_step}
+        amount_after = {"amountMinor": amount_cents, "currency": "USD", "step": inst.current_step, "approvalRevoked": approval_in_force}
+        _event(conn, instance_id, previous_step, "amount_modified", actor["id"], actor["role"], payload,
+               before=amount_before, after=amount_after)
         if inst.current_step != previous_step:
             _event(
                 conn, instance_id, inst.current_step, "step_entered", actor["id"], actor["role"],
@@ -579,6 +627,7 @@ def modify_amount(conn, instance_id: str, amount_cents: int, reason: str, actor:
             )
         handlers._audit(
             conn, actor["id"], actor["role"], "AMOUNT_MODIFIED", "FLOW_INSTANCE", instance_id, "SUCCESS", payload,
+            before=amount_before, after=amount_after,
         )
     return view(conn, instance_id)
 
@@ -635,9 +684,18 @@ def decide_human(conn, instance_id: str, decision: str, reason: str, actor: dict
                        WHERE human_tasks.status='pending'""",
                     (handlers.new_id("apr"), instance_id, target, status_name, stored, actor["id"]),
                 )
+                decided_before = {
+                    "step": target, "status": "pending",
+                    "amountMinor": inst.context.get("amount_minor"), "currency": inst.context.get("currency") or "USD",
+                }
+                decided_after = {
+                    "step": new_inst.current_step, "status": status_name, "decision": decision,
+                    "amountMinor": new_inst.context.get("amount_minor"), "currency": new_inst.context.get("currency") or "USD",
+                }
                 _event(
                     conn, instance_id, target, "approval_decided", actor["id"], actor["role"],
                     {"decision": decision, "amountMinor": new_inst.context.get("amount_minor"), "currency": new_inst.context.get("currency")},
+                    before=decided_before, after=decided_after,
                 )
                 _event(conn, instance_id, new_inst.current_step, "step_entered", actor["id"], actor["role"], {})
                 if target == "finance_amount":
@@ -649,6 +707,7 @@ def decide_human(conn, instance_id: str, decision: str, reason: str, actor: dict
                     handlers._audit(
                         conn, actor["id"], actor["role"], "AMOUNT_DECIDED", "FLOW_INSTANCE", instance_id, "SUCCESS",
                         {"decision": decision, "currency": "USD", "amountMinor": new_inst.context.get("amount_minor")},
+                        before=decided_before, after=decided_after,
                     )
     except FlowError as e:
         if e.code == "UNVERIFIED_LANGUAGE_PROFICIENCY":
@@ -756,8 +815,17 @@ def _decide_sales(conn, instance_id: str, decision: str, reason: str, actor: dic
                WHERE human_tasks.status='pending'""",
             (handlers.new_id("apr"), instance_id, step, status_name, reason or None, actor["id"]),
         )
+        sales_before = {
+            "step": step, "status": "pending",
+            "amountMinor": inst.context.get("amount_minor"), "currency": "USD",
+        }
+        sales_after = {
+            "step": new_inst.current_step, "status": status_name, "decision": decision,
+            "amountMinor": new_inst.context.get("amount_minor"), "currency": "USD",
+        }
         _event(conn, instance_id, step, "approval_decided", actor["id"], actor["role"],
-               {"decision": decision, "amountMinor": new_inst.context.get("amount_minor"), "currency": "USD"})
+               {"decision": decision, "amountMinor": new_inst.context.get("amount_minor"), "currency": "USD"},
+               before=sales_before, after=sales_after)
         if step == "finance_amount":
             conn.execute(
                 """UPDATE flow_amounts SET status=%s, finance_approved_by=%s, finance_approved_at=now()
@@ -767,6 +835,7 @@ def _decide_sales(conn, instance_id: str, decision: str, reason: str, actor: dic
             handlers._audit(
                 conn, actor["id"], actor["role"], "AMOUNT_DECIDED", "FLOW_INSTANCE", instance_id, "SUCCESS",
                 {"decision": decision, "currency": "USD", "amountMinor": new_inst.context.get("amount_minor"), "flow": "sales"},
+                before=sales_before, after=sales_after,
             )
     return drive(conn, instance_id)
 

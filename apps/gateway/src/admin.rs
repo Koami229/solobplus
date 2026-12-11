@@ -72,9 +72,11 @@ pub async fn toggle_flag(pool: &PgPool, actor: Option<&AuthUser>, key: &str, ena
             json!({"key": key, "enabled": enabled, "reason": "LIVE_PAYMENT_PROVIDER_DISABLED"})).await;
         return Err(AppError::new(400, "LIVE_PAYMENT_PROVIDER_DISABLED", "Cannot enable business.live_payment_transfers while PAYMENT_PROVIDER is disabled."));
     }
+    let previous: Option<bool> = sqlx::query_scalar("SELECT enabled FROM feature_flags WHERE key = $1").bind(key).fetch_optional(pool).await?;
     let n = sqlx::query("UPDATE feature_flags SET enabled = $2, updated_at = NOW() WHERE key = $1").bind(key).bind(enabled).execute(pool).await?.rows_affected();
     if n == 0 { return Err(AppError::new(404, "FLAG_NOT_FOUND", "Unknown feature flag.")); }
-    audit::record(pool, Some((&a.id, &a.role)), "core", "FEATURE_FLAG_TOGGLED", "feature_flag", Some(key), "SUCCESS", None, json!({"key": key, "enabled": enabled})).await;
+    audit::record_change(pool, Some((&a.id, &a.role)), "core", "FEATURE_FLAG_TOGGLED", "feature_flag", Some(key), "SUCCESS", None,
+        json!({"key": key, "enabled": enabled}), json!({"enabled": previous}), json!({"enabled": enabled})).await;
     Ok(sqlx::query_scalar::<_, Value>("SELECT row_to_json(f) FROM feature_flags f WHERE key = $1").bind(key).fetch_one(pool).await?)
 }
 
@@ -135,6 +137,9 @@ pub async fn update_privacy(pool: &PgPool, user: &AuthUser, v: &Value) -> Result
     let r = days.unwrap_or(365);
     if !(30..=3650).contains(&r) { return Err(AppError::new(400, "INVALID_RETENTION", "Retention days must be between 30 and 3650.")); }
     let b = |k: &str| v.get(k).and_then(Value::as_bool);
+    let previous: Option<(i32, bool, bool, bool)> = sqlx::query_as(
+        "SELECT privacy_retention_days, marketing_consent, voice_data_consent, linguistic_data_consent FROM users WHERE id = $1",
+    ).bind(&user.id).fetch_optional(pool).await?;
     sqlx::query("UPDATE users SET privacy_retention_days = COALESCE($2, privacy_retention_days), marketing_consent = COALESCE($3, marketing_consent),
         voice_data_consent = COALESCE($4, voice_data_consent), linguistic_data_consent = COALESCE($5, linguistic_data_consent), updated_at = NOW() WHERE id = $1")
         .bind(&user.id).bind(days.map(|d| d as i32)).bind(b("marketingConsent")).bind(b("voiceDataConsent")).bind(b("linguisticDataConsent"))
@@ -143,7 +148,11 @@ pub async fn update_privacy(pool: &PgPool, user: &AuthUser, v: &Value) -> Result
     let req = crypto::create_id("prv");
     sqlx::query("INSERT INTO privacy_requests (id, user_id, request_type, status, payload_json) VALUES ($1,$2,'CONSENT_UPDATE','COMPLETED',$3)")
         .bind(&req).bind(&user.id).bind(&input).execute(pool).await?;
-    audit::record(pool, Some((&user.id, &user.role)), "core", "PRIVACY_CONSENT_UPDATED", "user", Some(&user.id), "SUCCESS", None, input).await;
+    let before = previous.map(|(days, marketing, voice, linguistic)| json!({
+        "privacyRetentionDays": days, "marketingConsent": marketing, "voiceDataConsent": voice, "linguisticDataConsent": linguistic,
+    })).unwrap_or(json!({}));
+    audit::record_change(pool, Some((&user.id, &user.role)), "core", "PRIVACY_CONSENT_UPDATED", "user", Some(&user.id), "SUCCESS", None,
+        input.clone(), before, input).await;
     Ok(json!({"updated": true, "requestId": req}))
 }
 

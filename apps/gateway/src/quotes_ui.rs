@@ -108,10 +108,13 @@ pub async fn ui_quotes_action(State(s): State<AppState>, Path(action): Path<Stri
             let st = g("status");
             if !QUOTE_STATUSES.iter().any(|(k, _)| *k == st) { return Err(AppError::new(400, "INVALID_STATUS", "Statut inconnu.")); }
             let id = g("quote_id");
+            let previous: Option<String> = sqlx::query_scalar("SELECT status FROM business_quote_requests WHERE quote_id=$1")
+                .bind(&id).fetch_optional(&mut *tx).await.map_err(dbe)?;
             let n = sqlx::query("UPDATE business_quote_requests SET status=$2, staff_note=$3, handled_by=$4 WHERE quote_id=$1")
                 .bind(&id).bind(&st).bind(g("staff_note").chars().take(2000).collect::<String>()).bind(&u.id).execute(&mut *tx).await.map_err(dbe)?.rows_affected();
             if n == 0 { return Err(AppError::new(404, "QUOTE_NOT_FOUND", "Demande introuvable.")); }
-            audit::record(&s.pool, actor, "business", "QUOTE_STATUS_UPDATE", "quote_request", Some(&id), "SUCCESS", Some(&ip), json!({"status": st})).await;
+            audit::record_change(&s.pool, actor, "business", "QUOTE_STATUS_UPDATE", "quote_request", Some(&id), "SUCCESS", Some(&ip),
+                json!({"status": st}), json!({"status": previous}), json!({"status": st})).await;
             format!("Statut mis à jour : {}.", status_label(&st))
         };
         tx.commit().await?;
