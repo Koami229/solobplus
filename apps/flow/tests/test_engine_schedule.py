@@ -21,10 +21,10 @@ def test_yaml_and_rules_are_stored_and_a_run_keeps_its_version(db_url):
         ).fetchall()
         assert [(r["definition_key"], r["version"]) for r in rows] == [
             ("business_sales_quote", 1),
-            ("staffing_language_mission", 2),
+            ("staffing_language_mission", 3),
         ]
         body = conn.execute(
-            "SELECT body FROM workflow_definitions WHERE definition_key='staffing_language_mission' AND version=2"
+            "SELECT body FROM workflow_definitions WHERE definition_key='staffing_language_mission' AND version=3"
         ).fetchone()["body"]
         assert "type: regle" in body and "finance_amount_ready" in body
         rules = conn.execute("SELECT rule_key, body FROM rules_versions ORDER BY rule_key").fetchall()
@@ -43,7 +43,7 @@ def test_yaml_and_rules_are_stored_and_a_run_keeps_its_version(db_url):
             "SELECT definition_key, definition_version FROM workflow_runs WHERE id=%s",
             (started["instanceId"],),
         ).fetchone()
-        assert stored["definition_key"] == "staffing_language_mission" and stored["definition_version"] == 2
+        assert stored["definition_key"] == "staffing_language_mission" and stored["definition_version"] == 3
 
 
 def test_a_due_timer_is_marked_and_nothing_is_sent(db_url):
@@ -109,7 +109,7 @@ def test_only_an_administrator_can_retry_a_dead_step(db_url):
             (boss,),
         )
         resumed = retry_dead_step(conn, job, {"id": boss, "role": "admin"})
-        assert resumed["step"] == "await_test"
+        assert resumed["step"] == "offer_review"
         assert conn.execute("SELECT status FROM step_jobs WHERE id=%s", (job,)).fetchone()["status"] == "done"
         assert conn.execute(
             "SELECT before_state, after_state FROM audit_events WHERE action='STEP_RETRIED' AND target_id=%s",
