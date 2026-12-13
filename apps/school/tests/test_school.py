@@ -24,6 +24,14 @@ def client():
 
 GOOD = {"country": "BJ", "curriculumId": "cur_bj_bac", "levelId": "lvl_bj_tle_cd", "primarySubjectId": "sub_bj_svt"}
 
+def test_school_connects_as_solob_app():
+    from solob_school.db import connection
+    with connection(DB) as c:
+        who = c.execute("SELECT current_user AS u, current_setting('app.staff', true) AS staff").fetchone()
+    assert who["u"] == "solob_app"
+    assert who["staff"] == "off"
+
+
 def test_health_needs_no_secret(client):
     assert client.get("/health").json() == {"ok": True, "service": "school-python"}
     assert client.get("/healthz").json()["check"] == "live"

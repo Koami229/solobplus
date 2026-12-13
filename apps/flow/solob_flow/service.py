@@ -24,12 +24,16 @@ LOCK_OWNER = "flow"
 
 
 def connect(url: str):
-    """The flow API and the worker. Platform staff: the queue covers every organisation."""
+    """The flow API and the worker. The queue is visible; each run is limited to its organisation."""
     if not url:
         raise FlowError(503, "DATABASE_UNAVAILABLE", "Base non configurée.")
     conn = psycopg.connect(url, autocommit=True, row_factory=dict_row)
     conn.execute("SET ROLE solob_worker")
-    conn.execute("SELECT set_config('app.staff', '1', false), set_config('app.org_id', '', false)")
+    conn.execute(
+        """SELECT set_config('app.staff', '0', false),
+                  set_config('app.queue', '1', false),
+                  set_config('app.org_id', '', false)"""
+    )
     return conn
 
 
@@ -55,7 +59,23 @@ def _inst_from(row) -> Instance:
     )
 
 
+def requester_id(inst: Instance) -> str | None:
+    for key in ("submitted_by", "opened_by", "talent_user_id"):
+        value = inst.context.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def _forbid_self(actor: dict, inst: Instance) -> None:
+    rid = requester_id(inst)
+    if actor and rid and actor.get("id") == rid:
+        raise FlowError(403, "SELF_APPROVAL_FORBIDDEN", "Le demandeur ne valide pas sa propre demande.")
+
+
 def _load(conn, instance_id: str, lock: bool = False) -> Instance | None:
+    from .org import open_run
+    open_run(conn, instance_id)
     sql = "SELECT * FROM workflow_runs WHERE id=%s"
     if lock:
         sql += " FOR UPDATE"
@@ -196,10 +216,10 @@ def _defn(inst: Instance, conn=None):
 
 def _open_approval(conn, inst: Instance) -> None:
     conn.execute(
-        """INSERT INTO human_tasks (id, instance_id, step, status)
-           VALUES (%s,%s,%s,'pending')
+        """INSERT INTO human_tasks (id, instance_id, step, status, requester_id)
+           VALUES (%s,%s,%s,'pending',%s)
            ON CONFLICT (instance_id, step) DO NOTHING""",
-        (handlers.new_id("apr"), inst.id, inst.current_step),
+        (handlers.new_id("apr"), inst.id, inst.current_step, requester_id(inst)),
     )
 
 
@@ -722,12 +742,13 @@ def _record_human(conn, inst, new_inst, actor, decision, reason, step, purpose: 
     stored = reason or None
     status_name = "approved" if decision == "approve" else "rejected"
     conn.execute(
-        """INSERT INTO human_tasks (id, instance_id, step, status, reason, decided_by, decided_at)
-           VALUES (%s,%s,%s,%s,%s,%s,now())
+        """INSERT INTO human_tasks (id, instance_id, step, status, reason, decided_by, decided_at, requester_id)
+           VALUES (%s,%s,%s,%s,%s,%s,now(),%s)
            ON CONFLICT (instance_id, step) DO UPDATE
-             SET status=EXCLUDED.status, reason=EXCLUDED.reason, decided_by=EXCLUDED.decided_by, decided_at=now()
+             SET status=EXCLUDED.status, reason=EXCLUDED.reason, decided_by=EXCLUDED.decided_by, decided_at=now(),
+                 requester_id=COALESCE(human_tasks.requester_id, EXCLUDED.requester_id)
            WHERE human_tasks.status='pending'""",
-        (handlers.new_id("apr"), inst.id, step, status_name, stored, actor["id"]),
+        (handlers.new_id("apr"), inst.id, step, status_name, stored, actor["id"], requester_id(inst)),
     )
     before = {"step": step, "status": "pending", "amountMinor": inst.context.get("amount_minor"), "currency": "USD"}
     after = {"step": new_inst.current_step, "status": status_name, "decision": decision, "amountMinor": new_inst.context.get("amount_minor"), "currency": "USD"}
@@ -757,6 +778,7 @@ def _decide_finance(conn, instance_id: str, decision: str, reason: str, actor: d
         inst = _load(conn, instance_id, lock=True)
         if inst is None or inst.definition_key != FINANCE.key:
             raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
+        _forbid_self(actor, inst)
         if inst.current_step not in ("finance_review", "finance_amount"):
             raise FlowError(409, "NOT_WAITING_HUMAN", "Ce dossier n'attend pas cette décision.")
         if actor["id"] == inst.context.get("submitted_by"):
@@ -791,6 +813,7 @@ def _decide_payout(conn, instance_id: str, decision: str, reason: str, actor: di
         inst = _load(conn, instance_id, lock=True)
         if inst is None or inst.definition_key != PAYOUT.key:
             raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
+        _forbid_self(actor, inst)
         if inst.current_step not in ("first_approval", "second_approval"):
             raise FlowError(409, "NOT_WAITING_HUMAN", "Ce lot n'attend pas cette décision.")
         if actor["id"] == inst.context.get("opened_by"):
@@ -804,18 +827,20 @@ def _decide_payout(conn, instance_id: str, decision: str, reason: str, actor: di
         extra = {}
         if inst.current_step == "first_approval" and decision == "approve":
             extra["first_approver"] = actor["id"]
+        if inst.current_step == "second_approval" and decision == "approve":
+            extra["second_approver"] = actor["id"]
+        step = inst.current_step
+        new_inst = decide(_defn(inst, conn), inst, decision, reason, extra)
+        if step == "first_approval" and decision == "approve":
             conn.execute(
                 "UPDATE finance_payout_batches SET first_approver=%s WHERE instance_id=%s",
                 (actor["id"], instance_id),
             )
-        if inst.current_step == "second_approval" and decision == "approve":
-            extra["second_approver"] = actor["id"]
+        if step == "second_approval" and decision == "approve":
             conn.execute(
                 "UPDATE finance_payout_batches SET second_approver=%s WHERE instance_id=%s",
                 (actor["id"], instance_id),
             )
-        step = inst.current_step
-        new_inst = decide(_defn(inst, conn), inst, decision, reason, extra)
         _save(conn, new_inst)
         _record_human(conn, inst, new_inst, actor, decision, reason, step)
     return drive(conn, instance_id)
@@ -844,6 +869,7 @@ def _decide_ops(conn, instance_id: str, decision: str, reason: str, actor: dict)
             _require_desk(conn, actor)
         else:
             raise FlowError(409, "NOT_WAITING_HUMAN", "Ce dossier n'attend pas cette décision.")
+        _forbid_self(actor, inst)
         if actor["id"] == inst.context.get("submitted_by"):
             raise FlowError(403, "SELF_APPROVAL_FORBIDDEN", "Le demandeur ne valide pas son propre dossier.")
         approval = conn.execute(
@@ -899,6 +925,7 @@ def decide_human(conn, instance_id: str, decision: str, reason: str, actor: dict
                 raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
             if inst.current_step == "finance_amount" and actor.get("role") != FINANCE_ROLE:
                 raise FlowError(403, "FINANCE_ROLE_REQUIRED", "Seul le rôle Comptabilité et Finance peut approuver un montant.")
+            _forbid_self(actor, inst)
             if inst.current_step == "human_review" and actor.get("role") == FINANCE_ROLE:
                 raise FlowError(403, "FORBIDDEN_ROLE", "La comptabilité n'approuve pas la candidature. Elle approuve le montant.")
             approval = conn.execute(
@@ -931,12 +958,13 @@ def decide_human(conn, instance_id: str, decision: str, reason: str, actor: dict
                 stored = reason or None
                 status_name = "approved" if decision == "approve" else "rejected"
                 conn.execute(
-                    """INSERT INTO human_tasks (id, instance_id, step, status, reason, decided_by, decided_at)
-                       VALUES (%s,%s,%s,%s,%s,%s,now())
+                    """INSERT INTO human_tasks (id, instance_id, step, status, reason, decided_by, decided_at, requester_id)
+                       VALUES (%s,%s,%s,%s,%s,%s,now(),%s)
                        ON CONFLICT (instance_id, step) DO UPDATE
-                         SET status=EXCLUDED.status, reason=EXCLUDED.reason, decided_by=EXCLUDED.decided_by, decided_at=now()
+                         SET status=EXCLUDED.status, reason=EXCLUDED.reason, decided_by=EXCLUDED.decided_by, decided_at=now(),
+                             requester_id=COALESCE(human_tasks.requester_id, EXCLUDED.requester_id)
                        WHERE human_tasks.status='pending'""",
-                    (handlers.new_id("apr"), instance_id, target, status_name, stored, actor["id"]),
+                    (handlers.new_id("apr"), instance_id, target, status_name, stored, actor["id"], requester_id(inst)),
                 )
                 decided_before = {
                     "step": target, "status": "pending",
@@ -1056,6 +1084,7 @@ def _decide_sales(conn, instance_id: str, decision: str, reason: str, actor: dic
             _require_reviewer(conn, actor)
         else:
             raise FlowError(409, "NOT_WAITING_HUMAN", "Ce dossier n'est pas en attente de cette décision.")
+        _forbid_self(actor, inst)
         approval = conn.execute(
             "SELECT status FROM human_tasks WHERE instance_id=%s AND step=%s FOR UPDATE",
             (instance_id, step),
@@ -1072,12 +1101,13 @@ def _decide_sales(conn, instance_id: str, decision: str, reason: str, actor: dic
         _save(conn, new_inst)
         status_name = "rejected" if decision in ("reject", "lost") else "approved"
         conn.execute(
-            """INSERT INTO human_tasks (id, instance_id, step, status, reason, decided_by, decided_at)
-               VALUES (%s,%s,%s,%s,%s,%s,now())
+            """INSERT INTO human_tasks (id, instance_id, step, status, reason, decided_by, decided_at, requester_id)
+               VALUES (%s,%s,%s,%s,%s,%s,now(),%s)
                ON CONFLICT (instance_id, step) DO UPDATE
-                 SET status=EXCLUDED.status, reason=EXCLUDED.reason, decided_by=EXCLUDED.decided_by, decided_at=now()
+                 SET status=EXCLUDED.status, reason=EXCLUDED.reason, decided_by=EXCLUDED.decided_by, decided_at=now(),
+                     requester_id=COALESCE(human_tasks.requester_id, EXCLUDED.requester_id)
                WHERE human_tasks.status='pending'""",
-            (handlers.new_id("apr"), instance_id, step, status_name, reason or None, actor["id"]),
+            (handlers.new_id("apr"), instance_id, step, status_name, reason or None, actor["id"], requester_id(inst)),
         )
         sales_before = {
             "step": step, "status": "pending",
@@ -1223,6 +1253,8 @@ def fire_timers(conn, limit: int = 20) -> int:
             (limit,),
         ).fetchall()
         for row in rows:
+            from .org import open_run
+            open_run(conn, row["instance_id"])
             ctx_row = conn.execute("SELECT context FROM workflow_runs WHERE id=%s", (row["instance_id"],)).fetchone()
             replied = bool((ctx_row["context"] or {}).get("reply_at")) if ctx_row else False
             note = (

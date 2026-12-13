@@ -28,6 +28,7 @@ def project(conn, owner, amount):
         (org, owner["id"]),
     )
     pid = new_id("prj")
+    conn.execute("SELECT set_config('app.org_id', %s, false)", (org,))
     conn.execute(
         """INSERT INTO business_projects
            (id, organization_id, client_user_id, title, service_mode, service_category, status, description,
@@ -35,6 +36,7 @@ def project(conn, owner, amount):
            VALUES (%s,%s,%s,'Projet cite','MANAGED_PROJECT','MULTILINGUAL_DATA_PREP','SUBMITTED','d','d','d','[]'::jsonb,%s,%s,'USD')""",
         (pid, org, owner["id"], amount, amount),
     )
+    conn.execute("SELECT set_config('app.org_id', '', false)")
     return pid
 
 

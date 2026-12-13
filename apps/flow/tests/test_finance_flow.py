@@ -225,6 +225,7 @@ def test_payout_needs_two_distinct_finance_users(db_url):
             (org, opener["id"]),
         )
         project = new_id("prj")
+        conn.execute("SELECT set_config('app.org_id', %s, false)", (org,))
         conn.execute(
             """INSERT INTO business_projects
                (id, organization_id, client_user_id, title, service_mode, service_category, status, description,
@@ -232,6 +233,7 @@ def test_payout_needs_two_distinct_finance_users(db_url):
                VALUES (%s,%s,%s,'Projet','MANAGED_PROJECT','MULTILINGUAL_DATA_PREP','SUBMITTED','d','d','d','[]'::jsonb,4200,4200,'USD')""",
             (project, org, opener["id"]),
         )
+        conn.execute("SELECT set_config('app.org_id', '', false)")
         task = new_id("tsk")
         conn.execute(
             """INSERT INTO business_tasks

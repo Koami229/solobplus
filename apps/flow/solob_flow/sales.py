@@ -231,6 +231,8 @@ def sales_create_project(conn, inst: Instance) -> dict:
            VALUES (%s,%s,%s,%s,'business',%s,'USD', FALSE)""",
         (org_id, actor, org_name[:180], country[:80], inst.context.get("email") or "non-indique@example.invalid"),
     )
+    from .org import bind_org
+    bind_org(conn, inst.id, org_id)
     pid = new_id("prj")
     title = (str(inst.context.get("message") or "Demande")[:80] or "Demande")
     conn.execute(

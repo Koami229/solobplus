@@ -92,6 +92,7 @@ def create_app(database_url: Optional[str] = None, service_secret: Optional[str]
     def metrics():
         try:
             with connect(db_url) as conn:
+                conn.execute("SELECT set_config('app.staff', '1', false)")
                 runs = conn.execute("SELECT status, COUNT(*) AS n FROM workflow_runs GROUP BY status").fetchall()
                 dead = conn.execute("SELECT COUNT(*) AS n FROM step_jobs WHERE status='dead'").fetchone()["n"]
                 pending = conn.execute("SELECT COUNT(*) AS n FROM step_jobs WHERE status='pending'").fetchone()["n"]
