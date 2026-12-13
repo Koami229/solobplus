@@ -1,0 +1,17 @@
+[Unit]
+Description=SOLOB+ compose stack
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/solob
+EnvironmentFile=-/opt/solob/apps/.env
+ExecStart=/usr/bin/docker compose -f /opt/solob/deploy/vultr/docker-compose.yml --env-file /opt/solob/apps/.env up -d
+ExecStop=/usr/bin/docker compose -f /opt/solob/deploy/vultr/docker-compose.yml --env-file /opt/solob/apps/.env down
+User=solob
+Group=docker
+
+[Install]
+WantedBy=multi-user.target

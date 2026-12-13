@@ -9,91 +9,35 @@ permissions:
   contents: read
 
 jobs:
-  build-and-test:
-    name: Legacy Next.js archive — Lint, build, tests (embedded PGlite)
-    defaults: {run: {working-directory: archive/legacy-nextjs}}
-    runs-on: ubuntu-latest
-    env:
-      NODE_ENV: test
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-          cache-dependency-path: archive/legacy-nextjs/package-lock.json
-      - name: Generate ephemeral CI-only secret (never a real value)
-        run: echo "SESSION_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
-      - name: Link shared db/, .env.example and root docs into the archived legacy app
-        run: ln -s ../../db db && ln -s ../../.env.example .env.example && ln -s ../../DEPLOYMENT.md DEPLOYMENT.md && ln -s ../../SECURITY.md SECURITY.md
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run build
-        env:
-          NODE_ENV: production
-      - run: npm test
-
-  external-postgres:
-    name: Legacy Next.js archive — Tests against PostgreSQL 16 (DATABASE_URL)
-    defaults: {run: {working-directory: archive/legacy-nextjs}}
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: solob_ci
-          POSTGRES_PASSWORD: solob_ci_only_password
-          POSTGRES_DB: solob_ci
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U solob_ci"
-          --health-interval 5s --health-timeout 5s --health-retries 10
-    env:
-      NODE_ENV: test
-      DATABASE_URL: postgres://solob_ci:solob_ci_only_password@localhost:5432/solob_ci
-      SOLOB_TEST_ALLOW_DESTRUCTIVE_DB_RESET: '1'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-          cache-dependency-path: archive/legacy-nextjs/package-lock.json
-      - name: Generate ephemeral CI-only secret (never a real value)
-        run: echo "SESSION_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
-      - name: Link shared db/, .env.example and root docs into the archived legacy app
-        run: ln -s ../../db db && ln -s ../../.env.example .env.example && ln -s ../../DEPLOYMENT.md DEPLOYMENT.md && ln -s ../../SECURITY.md SECURITY.md
-      - run: npm ci
-      - run: npm run db:migrate
-      - run: npm test
-
+  # The archived Next.js jobs were removed: the approved architecture keeps that tree out of CI.
   # ---------------- Polyglot stack (rewrite/polyglot) ----------------
   gateway-rust:
-    name: Gateway (Rust) vs PostgreSQL 16
+    name: Gateway (Rust) vs PostgreSQL 17
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17
         env: {POSTGRES_USER: solob_ci, POSTGRES_PASSWORD: solob_ci_only_password, POSTGRES_DB: solob_ci}
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U solob_ci" --health-interval 5s --health-timeout 5s --health-retries 10
-    defaults: {run: {working-directory: polyglot/gateway-rust}}
+    defaults: {run: {working-directory: apps/gateway}}
     env:
       TEST_DATABASE_ADMIN_URL: postgres://solob_ci:solob_ci_only_password@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with: {workspaces: polyglot/gateway-rust}
-      - run: cargo build --locked
+        with: {workspaces: apps/gateway}
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
   school-python:
-    name: School (Python 3.13 + C++ grader) vs PostgreSQL 16
+    name: School (Python 3.13 + C++ grader) vs PostgreSQL 17
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17
         env: {POSTGRES_USER: solob_ci, POSTGRES_PASSWORD: solob_ci_only_password, POSTGRES_DB: solob_ci}
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U solob_ci" --health-interval 5s --health-timeout 5s --health-retries 10
@@ -103,55 +47,42 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: {python-version: '3.13', cache: pip, cache-dependency-path: polyglot/school-python/requirements.txt}
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build
-      - name: Build C++ grader
-        working-directory: polyglot/grading-cpp
-        run: cmake -S . -B build -G Ninja && cmake --build build
+        with: {python-version: '3.13', cache: pip, cache-dependency-path: apps/school/requirements.txt}
       - run: pip install -r requirements.txt pytest
-        working-directory: polyglot/school-python
-      - name: Apply db/migrations/0*.sql in order
-        run: for f in $(ls db/migrations/0*.sql | sort); do echo "applying $f"; psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$f"; done
+        working-directory: apps/school
+      - name: Apply db/migrations then migrations-ai (010 holds the School language tables)
+        run: |
+          for f in $(ls db/migrations/0*.sql | sort); do echo "applying $f"; psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$f"; done
+          for f in $(ls db/migrations-ai/0*.sql | sort); do echo "applying $f"; psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$f"; done
       - run: python -m pytest -q
-        working-directory: polyglot/school-python
-        env: {GRADER_BIN: '${{ github.workspace }}/polyglot/grading-cpp/build/solob-grade'}
+        working-directory: apps/school
 
-  grading-cpp:
-    name: Grading engine (C++)
-    runs-on: ubuntu-latest
-    defaults: {run: {working-directory: polyglot/grading-cpp}}
-    steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build
-      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build
-      - run: ctest --test-dir build --output-on-failure
 
-  business-java:
-    name: Business (Java 21) vs PostgreSQL 16
+  business-python:
+    name: Business (Python) vs PostgreSQL 17
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17
         env: {POSTGRES_USER: solob_ci, POSTGRES_PASSWORD: solob_ci_only_password, POSTGRES_DB: solob_ci}
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U solob_ci" --health-interval 5s --health-timeout 5s --health-retries 10
-    defaults: {run: {working-directory: polyglot/business-java}}
+    defaults: {run: {working-directory: apps/business-python}}
     env:
       APP_ENV: test
-      TEST_DATABASE_URL: postgres://solob_ci:solob_ci_only_password@localhost:5432/solob_ci
+      SOLOB_BUSINESS_IMPL: python
+      TEST_DATABASE_ADMIN_URL: postgres://solob_ci:solob_ci_only_password@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with: {distribution: temurin, java-version: '21', cache: maven}
-      - name: Apply db/migrations/0*.sql in order
-        working-directory: ${{ github.workspace }}
-        run: for f in $(ls db/migrations/0*.sql | sort); do echo "applying $f"; psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$f"; done
-      - run: mvn -B test
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13', cache: pip, cache-dependency-path: apps/business-python/requirements.txt}
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q
 
   docker-smoke:
     name: Docker images (buildx, no push) + compose smoke
     runs-on: ubuntu-latest
-    defaults: {run: {working-directory: polyglot}}
+    defaults: {run: {working-directory: apps}}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -161,11 +92,11 @@ jobs:
           { echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"; echo "SESSION_SECRET=$(openssl rand -hex 32)";
             echo "SERVICE_SECRET=$(openssl rand -hex 32)"; echo "APP_ENV=staging"; } > .env
           echo "SMOKE_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
-      - name: Build all images with buildx (gateway Rust, School Python+C++, Business Java)
-        run: docker buildx bake --allow=fs.read=.. -f docker-compose.yml --load gateway school business solob-local
+      - name: Build all images with buildx (gateway Rust, School Python, Business Python, Flow)
+        run: docker buildx bake --allow=fs.read=.. -f docker-compose.yml --load gateway school business solob-local flow
       - name: Images run as non-root and declare a HEALTHCHECK
         run: |
-          for i in gateway school business solob-local; do
+          for i in gateway school business solob-local flow; do
             u=$(docker image inspect solob-plus/$i:local --format '{{.Config.User}}')
             hc=$(docker image inspect solob-plus/$i:local --format '{{if .Config.Healthcheck}}yes{{end}}')
             echo "$i user=$u healthcheck=$hc"; [ -n "$u" ] && [ "$u" != root ] && [ "$u" != 0 ] && [ "$hc" = yes ]
@@ -196,22 +127,45 @@ jobs:
         if: always()
         run: docker compose --env-file .env down -v
 
-  solob-ai:
-    name: SOLOB AI (Python, CPU) vs PostgreSQL 16
+  flow-python:
+    name: SOLOB Flow (Python) vs PostgreSQL 17 + School grader
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17
+        env: {POSTGRES_USER: solob_ci, POSTGRES_PASSWORD: solob_ci_only_password, POSTGRES_DB: solob_ci}
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U solob_ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      APP_ENV: test
+      FLOW_WORKER: "0"
+      TEST_DATABASE_ADMIN_URL: postgres://solob_ci:solob_ci_only_password@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13', cache: pip, cache-dependency-path: apps/flow/requirements.txt}
+      - run: pip install -r requirements.txt pytest httpx pyyaml
+        working-directory: apps/flow
+      - run: python -m pytest -q
+        working-directory: apps/flow
+
+
+  solob-ai:
+    name: SOLOB AI (Python, CPU) vs PostgreSQL 17
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
         env: {POSTGRES_USER: solob_ci, POSTGRES_PASSWORD: solob_ci_only_password, POSTGRES_DB: solob_ci}
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U solob_ci" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       SAKC_TEST_PG_DSN: postgres://solob_ci:solob_ci_only_password@localhost:5432/solob_ci
-    defaults: {run: {working-directory: polyglot/solob-ai}}
+    defaults: {run: {working-directory: ml/solob-ai}}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: {python-version: '3.12', cache: pip, cache-dependency-path: polyglot/solob-ai/requirements.in}
+        with: {python-version: '3.12', cache: pip, cache-dependency-path: ml/solob-ai/requirements.in}
       - run: pip install -r requirements.in
       - run: python -m pytest -q
 
@@ -224,26 +178,119 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with: {workspaces: polyglot/solob-local-rs}
+        with: {workspaces: ml/solob-local}
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake
       - name: Reference stack (PyTorch CPU) for the parity fixture
         run: pip install --extra-index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu sentencepiece==0.2.2 safetensors==0.8.0 numpy==2.5.4 pyyaml==6.0.3
       - name: Export a random-init fixture (no real weights in CI)
-        working-directory: polyglot/solob-local-rs
+        working-directory: ml/solob-local
         run: python tools/export_weights.py --random-init --out "$RUNNER_TEMP/slfix"
       - name: cargo test (parity logits <= 1e-4, tokenizer, greedy, API, limits, timeout)
-        working-directory: polyglot/solob-local-rs
+        working-directory: ml/solob-local
         env: {SOLOB_LOCAL_PARITY_DIRS: '${{ runner.temp }}/slfix'}
         run: cargo test --locked --release -- --nocapture
       - name: End-to-end with School's local_provider (loopback)
         run: |
-          B=polyglot/solob-local-rs/target/release/solob-local
+          B=ml/solob-local/target/release/solob-local
           SOLOB_LOCAL_SERVE=1 SOLOB_LOCAL_BIND=127.0.0.1:8300 SOLOB_LOCAL_MODEL_DIR="$RUNNER_TEMP/slfix" $B > "$RUNNER_TEMP/sl.log" 2>&1 &
           for n in $(seq 1 30); do SOLOB_LOCAL_BIND=127.0.0.1:8300 $B healthcheck && break; sleep 1; done
-          cd polyglot/school-python
+          cd apps/school
           SOLOB_LOCAL_ENABLED=1 SOLOB_LOCAL_URL=http://127.0.0.1:8300/generate python3 -c "
           from solob_school import local_provider as l; r=l.generate('Bonjour le Bénin'); print(r)
           assert r and r['model'].startswith('solob-local:') and r['completion_tokens']>=0"
           cat "$RUNNER_TEMP/sl.log"; ! grep -q 'Bonjour' "$RUNNER_TEMP/sl.log"
+
+  vultr-files:
+    name: Vultr files (no server)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash deploy/vultr/self-check.sh
+
+  python-lint:
+    name: ruff and workflow YAML
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - run: pip install 'ruff==0.17.7' pyyaml
+      - name: ruff (F and E9)
+        run: ruff check apps/flow apps/school apps/business-python apps/grading
+      - name: Workflow YAML parses
+        run: python -c "import pathlib, yaml; paths=list(pathlib.Path('workflows').glob('*.yaml')); assert paths; [yaml.safe_load(p.read_text()) for p in paths]; print(len(paths), 'workflow files')"
+
+  migrations:
+    name: Migrations up/down and forced row security (PostgreSQL 17)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: {POSTGRES_USER: solob_ci, POSTGRES_PASSWORD: solob_ci_only_password, POSTGRES_DB: solob_ci}
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U solob_ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://solob_ci:solob_ci_only_password@localhost:5432/solob_ci
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
+      - name: Apply every forward migration
+        run: |
+          for f in $(ls db/migrations/0*.sql | sort); do echo "up $f"; psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$f"; done
+      - name: Roles exist and row security is forced
+        run: |
+          roles=$(psql "$DATABASE_URL" -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN ('solob_app','solob_worker','solob_migrator','solob_readonly')")
+          test "$roles" = "4"
+          for table in workflow_runs business_projects finance_documents human_tasks step_jobs; do
+            forced=$(psql "$DATABASE_URL" -Atc "SELECT relforcerowsecurity FROM pg_class WHERE relname='${table}'")
+            echo "$table forced=$forced"
+            test "$forced" = "t"
+          done
+      - name: Roll back migration 025
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f db/migrations/down/025_org_isolation.sql
+      - name: 025 no longer forces row security on the finance documents
+        run: |
+          forced=$(psql "$DATABASE_URL" -Atc "SELECT relforcerowsecurity FROM pg_class WHERE relname='finance_documents'")
+          test "$forced" = "f"
+          runs=$(psql "$DATABASE_URL" -Atc "SELECT relforcerowsecurity FROM pg_class WHERE relname='workflow_runs'")
+          test "$runs" = "t"
+      - name: Apply 025 again
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f db/migrations/025_org_isolation.sql
+      - name: Finance documents are forced again
+        run: |
+          forced=$(psql "$DATABASE_URL" -Atc "SELECT relforcerowsecurity FROM pg_class WHERE relname='finance_documents'")
+          test "$forced" = "t"
+
+  grading:
+    name: C++ grader tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake g++
+      - name: Build and run the grader tests
+        run: |
+          cmake -S apps/grading -B apps/grading/build
+          cmake --build apps/grading/build
+          ctest --test-dir apps/grading/build --output-on-failure
+
+  supply:
+    name: Dependency and secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: No committed private key or live cloud token
+        run: python3 scripts/scan_secrets.py
+      - name: Python requirements
+        run: |
+          pip install pip-audit
+          pip-audit -r apps/flow/requirements.txt -r apps/school/requirements.txt -r apps/business-python/requirements.txt
+      - name: Rust gateway advisories
+        working-directory: apps/gateway
+        run: |
+          cargo install cargo-audit --version 0.23.0 --locked
+          cargo audit

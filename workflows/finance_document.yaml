@@ -1,0 +1,69 @@
+key: finance_document
+version: 1
+start: extract
+steps:
+  - key: extract
+    type: ia
+    kind: system
+    handler: finance_extract
+    to: reconcile
+  - key: reconcile
+    type: action
+    kind: system
+    handler: finance_reconcile
+    to: anomalies
+  - key: anomalies
+    type: regle
+    kind: system
+    handler: finance_anomalies
+    to: finance_review
+  - key: finance_review
+    type: humain
+    kind: human
+    transitions:
+      - {to: confirm_statement, when: statement_reviewed}
+      - {to: record_support, when: support_reviewed}
+      - {to: finance_amount, when: dossier_needs_amount}
+      - {to: close_refused, when: rejected}
+  - key: finance_amount
+    type: humain
+    kind: human
+    transitions:
+      - {to: simulate_payment, when: payable_approved}
+      - {to: plan_reminder, when: receivable_approved}
+      - {to: close_refused, when: rejected}
+  - key: simulate_payment
+    type: action
+    kind: system
+    handler: finance_simulate_payment
+    to: paid_simulated
+  - key: plan_reminder
+    type: action
+    kind: system
+    handler: finance_plan_reminder
+    to: reminder_held
+  - key: confirm_statement
+    type: action
+    kind: system
+    handler: finance_confirm_statement
+    to: reconciled
+  - key: record_support
+    type: action
+    kind: system
+    handler: finance_record_support
+    to: recorded
+  - key: close_refused
+    type: action
+    kind: system
+    handler: finance_close_refused
+    to: refused
+  - key: paid_simulated
+    kind: terminal
+  - key: reminder_held
+    kind: terminal
+  - key: reconciled
+    kind: terminal
+  - key: recorded
+    kind: terminal
+  - key: refused
+    kind: terminal
