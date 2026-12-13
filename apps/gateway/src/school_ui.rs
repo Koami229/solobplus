@@ -300,10 +300,11 @@ async fn teacher_kpis(s: &AppState) -> String {
         .fetch_one(&s.pool)
         .await
         .unwrap_or(0);
-    let copies: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM school_exercise_submissions")
-        .fetch_one(&s.pool)
-        .await
-        .unwrap_or(0);
+    let copies: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM school_exercise_submissions")
+            .fetch_one(&s.pool)
+            .await
+            .unwrap_or(0);
     let students: i64 = sqlx::query_scalar(
         "SELECT COUNT(DISTINCT student_user_id)::bigint FROM school_exercise_submissions",
     )

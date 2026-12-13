@@ -429,7 +429,11 @@ fn list_main(
         crate::present::kpi("Dossiers", &rows.len().to_string(), "au total"),
         crate::present::kpi("Bons", &orders.len().to_string(), "achats"),
         crate::present::kpi(
-            if desk.key == "support" { "Délai de réponse" } else { "Délai de relance" },
+            if desk.key == "support" {
+                "Délai de réponse"
+            } else {
+                "Délai de relance"
+            },
             "à définir",
             "par l'administration"
         )

@@ -404,7 +404,9 @@ async fn offline_page(s: &AppState, u: &rbac::AuthUser, tok: &str) -> String {
         .await
         .unwrap_or_default()
     };
-    let mut report_html = String::from("<table class=\"tbl\"><thead><tr><th>Rapport</th><th>Projet</th></tr></thead><tbody>");
+    let mut report_html = String::from(
+        "<table class=\"tbl\"><thead><tr><th>Rapport</th><th>Projet</th></tr></thead><tbody>",
+    );
     if reports.is_empty() {
         report_html.push_str("<tr><td colspan=\"2\">Aucun rapport.</td></tr>");
     }

@@ -292,7 +292,12 @@ async fn centre(
 
 async fn service_state(http: &reqwest::Client, base: &str) -> (&'static str, &'static str) {
     let url = format!("{}/health", base.trim_end_matches('/'));
-    match http.get(url).timeout(Duration::from_millis(400)).send().await {
+    match http
+        .get(url)
+        .timeout(Duration::from_millis(400))
+        .send()
+        .await
+    {
         Ok(res) if res.status().is_success() => ("Opérationnel", "ok"),
         _ => ("Indisponible", "bad"),
     }
