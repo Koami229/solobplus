@@ -73,7 +73,7 @@ async fn public_pages_and_quote_are_stored() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(html.contains("School, Business et le noyau commun."));
+    assert!(html.contains("L'intelligence humaine qui rend l'"));
     assert!(!html.contains("<script>"));
     assert!(html.contains("application/ld+json"));
     assert!(hm

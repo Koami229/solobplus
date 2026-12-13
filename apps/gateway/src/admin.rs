@@ -454,6 +454,42 @@ const SYNTHETIC: &[(&str, &str, &str, bool)] = &[
         "[SYNTHETIC] SOLOB Platform Admin",
         false,
     ),
+    (
+        "finance",
+        "finance.aya@synthetic.solob.local",
+        "[SYNTHETIC] Aya Comptabilité",
+        false,
+    ),
+    (
+        "commercial",
+        "commercial.sewa@synthetic.solob.local",
+        "[SYNTHETIC] Sewa Commercial",
+        false,
+    ),
+    (
+        "recruiter",
+        "rh.esi@synthetic.solob.local",
+        "[SYNTHETIC] Esi Recrutement",
+        false,
+    ),
+    (
+        "project_lead",
+        "projet.koffi@synthetic.solob.local",
+        "[SYNTHETIC] Koffi Chef de projet",
+        false,
+    ),
+    (
+        "support_agent",
+        "support.mawuli@synthetic.solob.local",
+        "[SYNTHETIC] Mawuli Support",
+        false,
+    ),
+    (
+        "buyer",
+        "achats.ama@synthetic.solob.local",
+        "[SYNTHETIC] Ama Achats",
+        false,
+    ),
 ];
 
 /// Synthetic dev/test seed. Forbidden in production (403 + audit). Idempotent. Core accounts and flags are written here;
@@ -490,6 +526,25 @@ pub async fn seed_synthetic(s: &AppState, actor: Option<&AuthUser>) -> Result<Va
         .fetch_one(pool)
         .await?;
     if exists {
+        for (role, email, name, consent) in SYNTHETIC {
+            let has: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE email = $1)")
+                    .bind(email)
+                    .fetch_one(pool)
+                    .await?;
+            if !has {
+                insert_user(
+                    pool,
+                    &s.cfg,
+                    &json!({"email": email, "password": SYNTHETIC_PASSWORD, "fullName": name, "role": role,
+                    "voiceDataConsent": consent, "linguisticDataConsent": consent}),
+                    "SYNTHETIC_USER_SEEDED",
+                    Some(&a),
+                    "internal-seed",
+                )
+                .await?;
+            }
+        }
         return Ok(json!({"seeded": true, "alreadySeeded": true, "syntheticAccounts": accounts}));
     }
     let mut made = std::collections::HashMap::new();

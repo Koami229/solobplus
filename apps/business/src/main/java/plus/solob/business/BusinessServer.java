@@ -16,8 +16,8 @@ import java.util.concurrent.Executors;
 /** SOLOB Business service (Java 21, JDK HttpServer + JDBC). Internal only: called by the Rust gateway. */
 public final class BusinessServer {
     static final ObjectMapper M = new ObjectMapper();
-    static final Set<String> CREATE_PROJECT_ROLES = Set.of("org_client", "operator", "admin");
-    static final Set<String> BUSINESS_ROLES = Set.of("org_client", "contributor", "reviewer", "operator", "admin");
+    static final Set<String> CREATE_PROJECT_ROLES = Set.of("org_client", "operator", "admin", "project_lead");
+    static final Set<String> BUSINESS_ROLES = Set.of("org_client", "contributor", "reviewer", "operator", "admin", "project_lead", "commercial", "recruiter");
     static final Set<String> MODES = Set.of("MANAGED_PROJECT", "QUALIFIED_TALENT_PROVISION");
     static final Set<String> CATEGORIES = Set.of("AFRICAN_LANG_TRANSCRIPTION_ANNOTATION", "TRANSLATION_LINGUISTIC_VALIDATION",
             "MULTILINGUAL_DATA_PREP", "AI_EVALUATION_MODEL_TESTING", "EXPERT_DATA_ANNOTATION_QA", "SPECIALIZED_AI_PROJECT_TEAM");

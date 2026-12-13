@@ -10,22 +10,53 @@ pub const ALL_ROLES: &[&str] = &[
     "operator",
     "admin",
     "finance",
+    "commercial",
+    "recruiter",
+    "project_lead",
+    "support_agent",
+    "buyer",
 ];
 pub const PUBLIC_SELF_REGISTER_ROLES: &[&str] = &["student", "org_client", "contributor"];
-pub const PRIVILEGED_OR_VERIFIED_ROLES: &[&str] =
-    &["admin", "operator", "reviewer", "teacher", "finance"];
+pub const PRIVILEGED_OR_VERIFIED_ROLES: &[&str] = &[
+    "admin",
+    "operator",
+    "reviewer",
+    "teacher",
+    "finance",
+    "commercial",
+    "recruiter",
+    "project_lead",
+    "support_agent",
+    "buyer",
+];
 pub const FINANCE_ROLE: &str = "finance";
-pub const SCHOOL_ROLES: &[&str] = &["student", "teacher", "admin"];
-pub const BUSINESS_ROLES: &[&str] = &["org_client", "contributor", "reviewer", "operator", "admin"];
+/// Un talent ouvre School pour le contrôle de langue. L'admin aussi.
+pub const SCHOOL_ROLES: &[&str] = &["student", "teacher", "contributor", "admin"];
+pub const BUSINESS_ROLES: &[&str] = &[
+    "org_client",
+    "contributor",
+    "reviewer",
+    "operator",
+    "admin",
+    "commercial",
+    "project_lead",
+    "recruiter",
+];
 pub const OPERATOR_ROLES: &[&str] = &["operator", "admin"];
+/// Console HTML d'administration : l'opérateur n'y entre pas.
+pub const ADMIN_CONSOLE_ROLES: &[&str] = &["admin"];
 
 pub fn pillar_for_role(role: &str) -> &'static str {
     match role {
         "student" | "teacher" => "school",
-        "org_client" | "contributor" | "reviewer" | "operator" => "business",
-        "finance" => "core",
+        "org_client" | "contributor" | "reviewer" | "operator" | "commercial" | "project_lead"
+        | "recruiter" => "business",
         _ => "core",
     }
+}
+
+pub fn home_for(role: &str) -> &'static str {
+    crate::shell::home_for(role)
 }
 
 #[derive(Clone, Debug, Serialize)]

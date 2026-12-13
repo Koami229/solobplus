@@ -401,7 +401,7 @@ async fn seed_synthetic_dev_only_admin_only_idempotent() {
         "upstreams down in this test"
     );
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email LIKE '%@synthetic.solob.local' AND full_name LIKE '[SYNTHETIC]%'").fetch_one(&pool).await.unwrap();
-    assert_eq!(n, 8);
+    assert_eq!(n, 14);
     let (_, _, b) = send(
         &r,
         jpost("/api/admin", &adm, &ac, json!({"action":"seed_synthetic"})),
@@ -499,12 +499,10 @@ async fn admin_html_console_rbac_csrf_and_actions() {
             .unwrap(),
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::FORBIDDEN, "{html}");
     assert!(
-        html.contains("/admin/provision_user")
-            && !html.contains("/admin/toggle_flag")
-            && !html.contains("/admin/seed_synthetic"),
-        "operator view"
+        !html.contains("/admin/provision_user"),
+        "operator does not open the admin console"
     );
     let (st, _, html) = send(
         &r,

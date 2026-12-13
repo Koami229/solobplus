@@ -9,7 +9,7 @@ use axum::{
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-const ROLES: &[&str] = &["reviewer", "operator", "admin", "finance"];
+const ROLES: &[&str] = &["finance", "admin", "operator", "buyer"];
 const KINDS: &[(&str, &str)] = &[
     ("payable", "Facture fournisseur"),
     ("receivable", "Facture client"),
@@ -419,7 +419,7 @@ fn list_main(
         .map(|m| format!("<p class=\"alert\">{}</p>", ui::esc(m)))
         .unwrap_or_default();
     format!(
-        "<article class=\"sheet\"><div class=\"wrap\"><h1>Finance</h1>\
+        "<article class=\"sheet\"><div class=\"wrap\"><div class=\"ph\"><div><h1>Validation des montants</h1><div class=\"sub\">Comptabilité et Finance valide chaque montant en USD. Le paiement reste simulé.</div></div></div>\
 <p>Paiement simulé uniquement. Aucune passerelle n'est branchée. Les clés finance.variance.tolerance_pct, finance.reminder.days, finance.payment.provider, finance.mobile_money et finance.extraction.model restent vides tant qu'elles ne sont pas configurées.</p>\
 {alert}\
 <h2>Déposer un document</h2>\

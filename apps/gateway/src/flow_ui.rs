@@ -13,8 +13,8 @@ use std::time::Duration;
 
 const FLOW_JS: &str = include_str!("assets/flow.js");
 const FLOW_COOKIE: &str = "solob_flow_session";
-const REVIEW_ROLES: &[&str] = &["reviewer", "operator", "admin"];
-const INBOX_ROLES: &[&str] = &["reviewer", "operator", "admin", "finance"];
+const REVIEW_ROLES: &[&str] = &["reviewer", "operator", "admin", "recruiter"];
+const INBOX_ROLES: &[&str] = &["reviewer", "operator", "admin", "finance", "recruiter"];
 
 pub(crate) struct CallError {
     pub status: u16,
@@ -124,7 +124,24 @@ pub async fn suivi_get(State(s): State<AppState>, hm: HeaderMap) -> Result<Respo
                 Some("Cette session ne correspond à aucune candidature en cours."),
             ),
         },
-        None => email_main(&issued.token, None),
+        None => match user.as_ref() {
+            Some(u) if INBOX_ROLES.contains(&u.role.as_str()) => "<article class=\"sheet\"><div class=\"wrap\"><h1>Candidatures de l'équipe</h1>\
+<p>Le formulaire public, avec un code à usage unique, est réservé à la personne qui a candidaté. Ici, la file est la vôtre.</p>\
+<p><a class=\"btn\" href=\"/staffing/approbations\">Ouvrir les candidatures</a></p></div></article>".to_string(),
+            Some(u) if u.role == "contributor" => format!(
+                "<article class=\"sheet\"><div class=\"wrap\"><h1>Ton suivi</h1>\
+<p>Ton parcours d'intégration est dans le hub. Le code à usage unique ne sert que si la candidature a été déposée sans compte.</p>\
+<p><a class=\"btn\" href=\"/talent\">Ouvrir le hub talent</a></p></div></article>{}",
+                email_main(&issued.token, None)
+            ),
+            Some(u) => format!(
+                "<article class=\"sheet\"><div class=\"wrap\"><h1>Suivi d'une candidature</h1>\
+<p>Cette page sert à une personne qui a déposé une candidature. Ton espace est ailleurs.</p>\
+<p><a class=\"btn\" href=\"{}\">Retour à mon espace</a></p></div></article>",
+                crate::shell::home_for(&u.role)
+            ),
+            None => email_main(&issued.token, None),
+        },
     };
     Ok(render(
         &s.cfg,
@@ -842,8 +859,16 @@ fn refuse(
             "Ce compte ne peut pas ouvrir la file d'approbation.",
         )
     };
+    let back = user
+        .map(|u| crate::shell::home_for(&u.role))
+        .unwrap_or("/login");
+    let label = if user.is_some() {
+        "Retour à mon espace"
+    } else {
+        "Connexion"
+    };
     let main = format!(
-        "<article class=\"sheet\"><div class=\"wrap\"><h1>Approbations</h1><p class=\"err\">{}</p><p><a class=\"btn\" href=\"/login\">Connexion</a></p></div></article>",
+        "<article class=\"sheet\"><div class=\"wrap\"><h1>Approbations</h1><p class=\"err\">{}</p><p><a class=\"btn\" href=\"{back}\">{label}</a></p></div></article>",
         ui::esc(msg)
     );
     Some(render(

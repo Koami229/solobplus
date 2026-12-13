@@ -12,8 +12,8 @@ from .ids import new_id
 from .matching import score as match_score
 
 OPERATOR_ROLES = {"operator", "admin"}
-CREATE_PROJECT_ROLES = {"org_client", "operator", "admin"}
-BUSINESS_ROLES = {"org_client", "contributor", "reviewer", "operator", "admin"}
+CREATE_PROJECT_ROLES = {"org_client", "operator", "admin", "project_lead"}
+BUSINESS_ROLES = {"org_client", "contributor", "reviewer", "operator", "admin", "project_lead", "commercial", "recruiter"}
 MODES = {"MANAGED_PROJECT", "QUALIFIED_TALENT_PROVISION"}
 CATEGORIES = {
     "AFRICAN_LANG_TRANSCRIPTION_ANNOTATION", "TRANSLATION_LINGUISTIC_VALIDATION",
@@ -686,7 +686,7 @@ class BusinessService:
     def workspace(self, actor):
         def run(c):
             r = actor.role
-            op = r in OPERATOR_ROLES
+            op = r in OPERATOR_ROLES or r == "project_lead"
             if op:
                 projects = rows(c, "SELECT p.*, o.name AS organization_name FROM business_projects p JOIN organizations o ON o.id=p.organization_id ORDER BY p.created_at DESC")
             elif r == "org_client":

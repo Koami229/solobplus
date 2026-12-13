@@ -185,7 +185,17 @@ pub async fn render(
         );
     }
     out += "</ul></div>";
-    Ok(crate::ui::page("SOLOB School", &format!("<div class=\"card\"><h1>SOLOB School</h1><p>Espace strictement académique de {} ({}). Mode IA : démonstration déterministe (aucun fournisseur externe).</p></div>{out}", esc(&u.full_name), esc(&u.role))))
+    let band = if u.role == "teacher" {
+        format!("<div class=\"heroband hb-amber\"><div><h2>Tableau de bord · {}</h2><p>Espace enseignant : classes, corrections et examens. Distinct de l'accueil étudiant.</p></div></div>", esc(&u.full_name))
+    } else {
+        format!("<div class=\"heroband hb-amber\"><div><h2>Bonne reprise, {}</h2><p>Cours, examens et tuteur. Le tuteur explique ; il ne note pas à ta place.</p></div></div>", esc(&u.full_name))
+    };
+    let title = if u.role == "teacher" {
+        "Tableau de bord enseignant"
+    } else {
+        "Accueil étudiant"
+    };
+    Ok(crate::ui::app_page(u, &csrf, title, &format!("{band}<div class=\"card\"><h1>{title}</h1><p>Espace académique de {} ({}). Mode IA : démonstration déterministe (aucun fournisseur externe).</p></div>{out}", esc(&u.full_name), esc(&u.role))))
 }
 
 pub async fn ui_school(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {

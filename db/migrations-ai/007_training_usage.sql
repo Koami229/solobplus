@@ -39,3 +39,6 @@ BEGIN
   END LOOP;
   RETURN n;
 END $$;
+
+GRANT SELECT, INSERT ON contribution_training_audit TO solob_app, solob_worker;
+GRANT SELECT ON contribution_training_audit TO solob_readonly;

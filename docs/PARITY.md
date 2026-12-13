@@ -13,7 +13,7 @@
 | `/api/admin` overview | gateway-rust | Fait | `integration_pg.rs`, `admin_pg.rs` |
 | `/api/admin` toggle_flag (+ verrou paiements live) | gateway-rust | Fait | `admin_pg.rs` ; drapeaux insérés par `ensure_flags` (absents avant la phase 4) |
 | `/api/admin` provision_user (matrice RBAC) | gateway-rust | Fait | `admin_pg.rs` |
-| `/api/admin` seed_synthetic | gateway-rust | **Partiel** | 8 comptes `[SYNTHETIC]` + drapeaux + 3 éléments piliers (profil School, projet Business, profil talent) via les vrais services. La chaîne TS complète (documents, exercices, tâches, revues) n'est pas recréée. Interdit en production (403 audité). |
+| `/api/admin` seed_synthetic | gateway-rust | **Partiel** | 14 comptes `[SYNTHETIC]` (dont finance, commercial, recruteur, chef de projet, support, achats) + drapeaux + 3 éléments piliers (profil School, projet Business, profil talent) via les vrais services. La chaîne TS complète (documents, exercices, tâches, revues) n'est pas recréée. Interdit en production (403 audité). |
 | `/api/school` upsert_profile + catalogue | school-python | Fait | pytest |
 | `/api/school` upload_document | school-python | Fait | pytest, E2E School |
 | `/api/school` explain_grounded, generate_revision_exercise | school-python | **Partiel** | seul le mode démo déterministe `MOCK_DEMO` existe ; fournisseur IA live non porté |

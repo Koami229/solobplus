@@ -139,11 +139,11 @@ pub async fn render_admin(
         );
     }
     out += "</table></div>";
-    Ok(crate::ui::page("SOLOB Core — Administration", &format!("<div class=\"card\"><h1>SOLOB Core — Administration</h1><p>Console de {} ({}). <a href=\"/account\">Mes données</a></p></div>{out}", esc(&u.full_name), esc(&u.role))))
+    Ok(crate::ui::app_page(u, &crypto::derive_csrf_token(&s.cfg.session_secret, tok), "Administration", &format!("<div class=\"card\"><h1>Utilisateurs et rôles</h1><p>Console de {} ({}). <a href=\"/account\">Mes données</a> · <a href=\"/commande\">Centre de commande</a></p></div>{out}", esc(&u.full_name), esc(&u.role))))
 }
 
 pub async fn ui_admin(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
-    match session(&s, &hm, rbac::OPERATOR_ROLES).await {
+    match session(&s, &hm, rbac::ADMIN_CONSOLE_ROLES).await {
         Ok((u, tok)) => Ok(html(200, render_admin(&s, &u, &tok, None).await?)),
         Err(e) => Ok(html(
             e.status,
@@ -165,7 +165,7 @@ pub async fn ui_admin_action(
             "Unknown admin action.",
         ));
     }
-    let (u, tok) = session(&s, &hm, rbac::OPERATOR_ROLES).await?;
+    let (u, tok) = session(&s, &hm, rbac::ADMIN_CONSOLE_ROLES).await?;
     check_csrf(&s, &hm, &tok, &f)?;
     let ip = h::client_key(&s.cfg, &hm);
     rate_limit::enforce(&s.pool, &format!("api:admin:{ip}"), 30, 60_000).await?;

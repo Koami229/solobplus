@@ -235,7 +235,7 @@ pub async fn render(
         );
     }
     out += "</ul></div>";
-    Ok(crate::ui::page("SOLOB Business", &format!("<div class=\"card\"><h1>SOLOB Business</h1><p>Espace de {} ({}). Paiements : sandbox uniquement, aucun virement réel.</p></div>{out}", esc(&u.full_name), esc(&u.role))))
+    Ok(crate::ui::app_page(u, &crypto::derive_csrf_token(&s.cfg.session_secret, tok), "SOLOB Business", &format!("<div class=\"card\"><h1>SOLOB Business</h1><p>Espace de {} ({}). Paiements : sandbox uniquement, aucun virement réel.</p></div>{out}", esc(&u.full_name), esc(&u.role))))
 }
 
 pub async fn ui_business(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {

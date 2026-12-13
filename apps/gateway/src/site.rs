@@ -19,6 +19,14 @@ use std::collections::HashMap;
 pub const SITE_CSS: &str = include_str!("site.css");
 pub const FONT_FRAUNCES: &[u8] = include_bytes!("../fonts/fraunces-latin.woff2");
 pub const FONT_OUTFIT: &[u8] = include_bytes!("../fonts/outfit-latin.woff2");
+pub const FONT_INTER: &[u8] = include_bytes!("../fonts/Inter.ttf");
+pub const FONT_POPPINS_SEMI: &[u8] = include_bytes!("../fonts/Poppins-SemiBold.ttf");
+pub const FONT_POPPINS_BOLD: &[u8] = include_bytes!("../fonts/Poppins-Bold.ttf");
+pub const LOGO_DARK: &[u8] = include_bytes!("assets/logo-dark.svg");
+pub const LOGO_LIGHT: &[u8] = include_bytes!("assets/logo-light.svg");
+pub const LOGO_PATHS_JS: &str = include_str!("assets/logo_paths.js");
+pub const LOGO_JS: &str = include_str!("assets/logo.js");
+pub const INTRO_JS: &str = include_str!("assets/intro.js");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {
@@ -174,17 +182,6 @@ const OFFERS: &[Offer] = &[
         languages: "Français et anglais.",
         markets: "En préparation.",
         form_title: "Être prévenu", form_note: "Le bot est en préparation. Ce message ne crée aucun accès à un groupe.", kind: FormKind::Interest },
-];
-
-const NAV: &[(&str, &str, &str)] = &[
-    ("/", "Maison", "maison"),
-    ("/studio", "Studio", "studio"),
-    ("/staffing", "Staffing", "staffing"),
-    ("/core", "Core", "core"),
-    ("/school", "School", "school"),
-    ("/trading", "Trading", "trading"),
-    ("/telegram", "Telegram", "telegram"),
-    ("/contact", "Devis", "contact"),
 ];
 
 const SKILLS: &[&str] = &[
@@ -464,7 +461,16 @@ pub fn routes() -> Router<AppState> {
         .route("/confidentialite", get(privacy))
         .route("/static/site.css", get(css))
         .route("/static/fonts/fraunces.woff2", get(font_fraunces))
-        .route("/static/fonts/outfit.woff2", get(font_outfit));
+        .route("/static/fonts/outfit.woff2", get(font_outfit))
+        .route("/static/fonts/Inter.ttf", get(font_inter))
+        .route("/static/fonts/Poppins-SemiBold.ttf", get(font_poppins_semi))
+        .route("/static/fonts/Poppins-Bold.ttf", get(font_poppins_bold))
+        .route("/static/logo-dark.svg", get(logo_dark))
+        .route("/static/logo-light.svg", get(logo_light))
+        .route("/favicon.ico", get(logo_dark))
+        .route("/static/logo_paths.js", get(js_paths))
+        .route("/static/logo.js", get(js_logo))
+        .route("/static/intro.js", get(js_intro));
     for o in OFFERS.iter().filter(|o| o.code != "school") {
         r = r.route(o.path, get(show_offer));
     }
@@ -482,15 +488,66 @@ async fn css() -> Response {
         .into_response()
 }
 async fn font_fraunces() -> Response {
-    font(FONT_FRAUNCES)
+    font(FONT_FRAUNCES, "font/woff2")
 }
 async fn font_outfit() -> Response {
-    font(FONT_OUTFIT)
+    font(FONT_OUTFIT, "font/woff2")
 }
-fn font(bytes: &'static [u8]) -> Response {
+async fn font_inter() -> Response {
+    font(FONT_INTER, "font/ttf")
+}
+async fn font_poppins_semi() -> Response {
+    font(FONT_POPPINS_SEMI, "font/ttf")
+}
+async fn font_poppins_bold() -> Response {
+    font(FONT_POPPINS_BOLD, "font/ttf")
+}
+async fn logo_dark() -> Response {
     (
         [
-            (header::CONTENT_TYPE, "font/woff2"),
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=604800"),
+        ],
+        LOGO_DARK,
+    )
+        .into_response()
+}
+async fn logo_light() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=604800"),
+        ],
+        LOGO_LIGHT,
+    )
+        .into_response()
+}
+async fn js_paths() -> Response {
+    js(LOGO_PATHS_JS)
+}
+async fn js_logo() -> Response {
+    js(LOGO_JS)
+}
+async fn js_intro() -> Response {
+    js(INTRO_JS)
+}
+fn js(body: &'static str) -> Response {
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        body,
+    )
+        .into_response()
+}
+fn font(bytes: &'static [u8], kind: &'static str) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, kind),
             (header::CACHE_CONTROL, "public, max-age=604800"),
         ],
         bytes,
@@ -523,15 +580,12 @@ pub(crate) async fn viewer(s: &AppState, hm: &HeaderMap) -> Result<Option<AuthUs
 }
 
 async fn home(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
-    let issued = issue_csrf(&s.cfg, &hm);
     let user = viewer(&s, &hm).await?;
-    let body = document(
-        "SOLOB",
-        "maison",
-        &issued.token,
-        user.as_ref(),
-        &home_main(),
-    );
+    if let Some(u) = &user {
+        return Ok(Redirect::to(crate::shell::home_for(&u.role)).into_response());
+    }
+    let issued = issue_csrf(&s.cfg, &hm);
+    let body = document("SOLOB+", "maison", &issued.token, None, &home_main());
     Ok(page(StatusCode::OK, &s.cfg, body, &issued))
 }
 
@@ -853,21 +907,35 @@ fn refused(cfg: &Config, issued: &Issued, status: u16, msg: &str) -> Response {
 }
 
 fn home_main() -> String {
-    "\
-<section class=\"hero\"><div class=\"wrap\">\
-<p class=\"brand-mark\" aria-label=\"SOLOB\">SOLOB+</p>\
-<h1>School, Business et le noyau commun.</h1>\
-<p class=\"lede\">Trois espaces. Aucun prix et aucun nom de client ne figurent sur cette page.</p>\
+    let bolt = crate::shell::ic("bolt");
+    let arrow = crate::shell::ic("arrow");
+    let file = crate::shell::ic("file");
+    let shield = crate::shell::ic("shield");
+    let users = crate::shell::ic("users");
+    let brief = crate::shell::ic("brief");
+    let star = crate::shell::ic("star");
+    let cap = crate::shell::ic("cap");
+    format!(
+        "<section class=\"hero\"><div>\
+<span class=\"eyebrow\">{bolt} Plateforme panafricaine · talents et IA</span>\
+<h1>L'intelligence humaine qui rend l'<em>IA fiable</em>.</h1>\
+<p class=\"lead\">SOLOB+ réunit des entreprises, des talents et des étudiants autour d'un même principe : l'IA propose, des règles claires décident, un humain valide.</p>\
+<div class=\"cta\"><a class=\"btn primary lg\" href=\"/contact\">Décrire mon besoin {arrow}</a><a class=\"btn lg\" href=\"/staffing/candidater\">Devenir talent</a></div>\
+<div class=\"proof\"><div><b>3 espaces</b><span>Business · Talent · School</span></div><div><b>11 profils</b><span>chacun son accueil</span></div><div><b>100 % tracé</b><span>audit de chaque décision</span></div></div>\
+</div>\
+<div class=\"hero-card\"><div class=\"hc-h\"><span class=\"dot\"></span><span class=\"dot\"></span><span class=\"dot\"></span><span>Boîte d'approbation · principe</span></div>\
+<div class=\"line\">{file} L'IA propose une lecture du dossier</div>\
+<div class=\"line\">{shield} Les règles écrites décident</div>\
+<div class=\"line\">{users} Un humain valide</div>\
+<p class=\"muted\">Aucun montant n'est affiché ici. Une étape d'argent attend Comptabilité et Finance.</p>\
 </div></section>\
-<section class=\"section poles\"><div class=\"wrap\">\
-<ul class=\"links\">\
-<li><a href=\"/school\"><span class=\"name\">School</span><span class=\"meta\">Le volet scolaire.</span></a></li>\
-<li><a href=\"/business\"><span class=\"name\">Business</span><span class=\"meta\">Le volet entreprise.</span></a></li>\
-<li><a href=\"/login\"><span class=\"name\">Core</span><span class=\"meta\">Comptes, règles et validation humaine.</span></a></li>\
-</ul>\
-<p>Une étape d'argent attend une personne de la comptabilité. Rien n'est envoyé tant qu'un transport n'est pas configuré.</p>\
-</div></section>"
-        .into()
+<div class=\"spaces\">\
+<a class=\"space\" href=\"/core\"><div class=\"ic\">{brief}</div><h3>Business</h3><p>Décrire un besoin, suivre devis, équipes et livraisons.</p></a>\
+<a class=\"space\" href=\"/staffing\"><div class=\"ic\">{star}</div><h3>Talent</h3><p>Candidater, passer le test, travailler sur des missions.</p></a>\
+<a class=\"space\" href=\"/school\"><div class=\"ic\">{cap}</div><h3>School</h3><p>Cours, examens et tuteur IA pour étudiants et enseignants.</p></a>\
+<a class=\"space\" href=\"/login\"><div class=\"ic\">{shield}</div><h3>Core</h3><p>Administration, approbations, finance et audit.</p></a>\
+</div>"
+    )
 }
 
 fn offer_main(o: &Offer, csrf: &str, err: Option<&str>, draft: &Draft) -> String {
@@ -1036,23 +1104,6 @@ pub(crate) fn document(
     user: Option<&AuthUser>,
     main: &str,
 ) -> String {
-    let mut nav = String::from("<ul class=\"nav-links\">");
-    for (href, label, key) in NAV {
-        let cur = if *key == pole {
-            " aria-current=\"page\""
-        } else {
-            ""
-        };
-        nav.push_str(&format!(
-            "<li><a href=\"{href}\"{cur}>{}</a></li>",
-            esc(label)
-        ));
-    }
-    nav.push_str("</ul>");
-    let account = match user {
-        Some(u) => format!("<div class=\"account\"><span>{}</span><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"submit\">Se déconnecter</button></form></div>", esc(&u.full_name), esc(csrf)),
-        None => "<div class=\"account\"><a href=\"/login\">Connexion</a></div>".into(),
-    };
     let origin = public_origin();
     let canonical = if pole == "maison" {
         origin
@@ -1068,28 +1119,26 @@ pub(crate) fn document(
             .map(|o| format!(",\"url\":\"{o}\""))
             .unwrap_or_default();
         format!(
-            "<script type=\"application/ld+json\">{{\"@context\":\"https://schema.org\",\"@type\":\"Organization\",\"name\":\"SOLOB\"{url}}}</script>"
+            "<script type=\"application/ld+json\">{{\"@context\":\"https://schema.org\",\"@type\":\"Organization\",\"name\":\"SOLOB\"{url}}}</script>\
+<meta name=\"description\" content=\"SOLOB+. L'intelligence humaine qui rend l'IA fiable. Aucun prix n'est publié sur cette page.\">\
+<meta property=\"og:title\" content=\"SOLOB+\">\
+<meta property=\"og:description\" content=\"L'intelligence humaine qui rend l'IA fiable.\">\
+<meta property=\"og:type\" content=\"website\">\
+<meta property=\"og:locale\" content=\"fr\">"
         )
     } else {
         String::new()
     };
-    format!(
-        "<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-<meta name=\"theme-color\" content=\"#090a0c\">\
-<meta name=\"description\" content=\"SOLOB+. School, Business et le noyau commun. Aucun prix n'est publié sur cette page.\">\
-<meta property=\"og:title\" content=\"SOLOB+\">\
-<meta property=\"og:description\" content=\"School, Business et le noyau commun.\">\
-<meta property=\"og:type\" content=\"website\">\
-<meta property=\"og:locale\" content=\"fr\">\
-<title>{}</title>{canonical}{structured}<link rel=\"stylesheet\" href=\"/static/site.css\"></head><body>\
-<a class=\"skip\" href=\"#contenu\">Aller au contenu</a>\
-<header class=\"nav\"><a class=\"brand\" href=\"/\">SOLOB</a>{nav}{account}</header>\
-<main id=\"contenu\">{main}</main>\
-<footer class=\"foot wrap\"><div><p class=\"brand-foot\">SOLOB</p><p class=\"motto\">Chez SOLOB, tous ne forment qu'un.</p></div>\
-<nav><a href=\"/confidentialite\">Confidentialité</a><a href=\"/staffing/suivi\">Suivi de candidature</a><a href=\"/flux\">Flux</a><a href=\"/commande\">Commande</a><a href=\"/staffing/approbations\">Approbations</a><a href=\"/finance\">Finance</a><a href=\"/support\">Support</a><a href=\"/achats\">Achats</a><a href=\"/school\">School</a><a href=\"/business\">Espace Business</a><a href=\"/login\">Connexion</a></nav></footer>\
-</body></html>",
-        esc(title)
-    )
+    crate::shell::render(&crate::shell::Doc {
+        title,
+        pole,
+        csrf,
+        user,
+        main,
+        head_extra: &format!("{canonical}{structured}"),
+        intro: pole == "maison" && user.is_none(),
+        login: false,
+    })
 }
 
 fn esc(s: &str) -> String {
@@ -1232,18 +1281,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn css_holds_the_nuit_tokens_and_motion() {
-        assert!(SITE_CSS.contains("--encre: #090a0c"));
-        assert!(SITE_CSS.contains("--encre-2: #12141a"));
-        assert!(SITE_CSS.contains("--ivoire: #f3efe6"));
-        assert!(SITE_CSS.contains("--pierre: #8e8a82"));
-        assert!(SITE_CSS.contains("--ok: #b7d4c2"));
-        assert!(SITE_CSS.contains("animation-timeline: view()"));
-        assert!(SITE_CSS.contains("cubic-bezier(0.2, 0.7, 0.2, 1)"));
+    fn css_holds_the_jour_nuit_tokens_and_motion() {
+        assert!(SITE_CSS.contains("--navy:#0F172A"));
+        assert!(SITE_CSS.contains("--gold:#E0A526"));
+        assert!(SITE_CSS.contains("--indigo:#6366F1"));
+        assert!(SITE_CSS.contains("--amber:#F59E0B"));
+        assert!(SITE_CSS.contains("--violet:#8B5CF6"));
+        assert!(SITE_CSS.contains("--cyan:#22D3EE"));
         assert!(SITE_CSS.contains("prefers-reduced-motion"));
-        assert!(SITE_CSS.contains("outline: 2px solid var(--ivoire)"));
-        assert!(!SITE_CSS.contains("box-shadow"));
-        assert!(!FONT_FRAUNCES.is_empty() && !FONT_OUTFIT.is_empty());
+        assert!(SITE_CSS.contains("cubic-bezier"));
+        assert!(SITE_CSS.contains("/static/fonts/Inter.ttf"));
+        assert!(!FONT_INTER.is_empty() && !FONT_POPPINS_BOLD.is_empty());
+        assert!(!LOGO_DARK.is_empty() && !INTRO_JS.is_empty());
     }
 
     #[test]
@@ -1252,10 +1301,12 @@ mod tests {
         assert!(!html.contains("<script>"));
         assert!(!html.contains("onclick"));
         assert!(html.contains("application/ld+json"));
-        assert!(html.contains("School, Business et le noyau commun."));
+        assert!(html.contains("L'intelligence humaine qui rend l'"));
         assert!(html.contains(">School<"));
         assert!(html.contains(">Business<"));
         assert!(html.contains(">Core<"));
+        assert!(html.contains("href=\"/login\""));
+        assert!(html.contains("id=\"intro\""));
         assert!(html.contains("og:title"));
         assert!(!html.contains("rel=\"canonical\""));
         for banned in [

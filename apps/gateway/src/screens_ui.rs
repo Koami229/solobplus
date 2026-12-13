@@ -7,7 +7,14 @@ use axum::{
 };
 use serde_json::Value;
 
-const ROLES: &[&str] = &["reviewer", "operator", "admin", "finance"];
+const ROLES: &[&str] = &[
+    "operator",
+    "admin",
+    "finance",
+    "commercial",
+    "recruiter",
+    "support_agent",
+];
 
 pub async fn inbox(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
     let issued = site::issue_csrf(&s.cfg, &hm);
@@ -39,9 +46,10 @@ pub async fn inbox(State(s): State<AppState>, hm: HeaderMap) -> Result<Response,
     let main = format!(
         "<article class=\"sheet\"><div class=\"wrap\" id=\"flow-inbox\"><p class=\"eyebrow\" id=\"flux-all\">Flux</p>\
 <h1>Boîte d'approbation</h1>\
+<p class=\"sub\">Ce qui attend une décision humaine. Ouvrez un dossier pour la proposition, les règles et l'historique.</p>\
 <p>En attente : <strong id=\"flow-inbox-count\">{}</strong>.</p>\
 <p>Les étapes de montant s'ouvrent dans le dossier. Seul le rôle Comptabilité et Finance peut les valider. L'administrateur peut saisir un montant initial, pas l'approuver.</p>\
-<p><a href=\"/flux/domaines\">Dossiers par domaine</a> · <a href=\"/flux/regles\">Règles, en lecture</a> · <a href=\"/commande\">Centre de commande</a></p>\
+<p><a href=\"/flux/domaines\">Dossiers par domaine</a> · <a href=\"/flux/regles\">Règles, en lecture</a></p>\
 <ul>{list}</ul></div></article>",
         rows.len()
     );

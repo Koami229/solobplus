@@ -73,3 +73,6 @@ CREATE TABLE IF NOT EXISTS sakc_benchmark_items (
   reviewed_at    TIMESTAMPTZ,
   CHECK (review_status <> 'expert_reviewed' OR (reviewer IS NOT NULL AND reviewed_at IS NOT NULL))
 );
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON sakc_sources, sakc_corpus_versions, sakc_resources, sakc_trace_events, sakc_benchmark_items TO solob_app, solob_worker;
+GRANT SELECT ON sakc_sources, sakc_corpus_versions, sakc_resources, sakc_trace_events, sakc_benchmark_items TO solob_readonly;

@@ -12,11 +12,29 @@ pub fn esc(s: &str) -> String {
 }
 
 pub fn page(title: &str, body: &str) -> String {
-    layout(title, body)
+    crate::shell::render(&crate::shell::Doc {
+        title,
+        pole: "",
+        csrf: "",
+        user: None,
+        main: body,
+        head_extra: "",
+        intro: false,
+        login: false,
+    })
 }
 
-fn layout(title: &str, body: &str) -> String {
-    format!("<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{t}</title><link rel=\"stylesheet\" href=\"/static/app.css\"></head><body><header><strong>SOLOB+</strong><a href=\"/\">Accueil</a><a href=\"/school\">School</a><a href=\"/business\">Business</a><a href=\"/staffing/approbations\">Approbations</a><a href=\"/admin\">Admin</a></header><main>{body}</main></body></html>", t = esc(title))
+pub fn app_page(user: &AuthUser, csrf: &str, title: &str, body: &str) -> String {
+    crate::shell::render(&crate::shell::Doc {
+        title,
+        pole: "",
+        csrf,
+        user: Some(user),
+        main: body,
+        head_extra: "",
+        intro: false,
+        login: false,
+    })
 }
 
 #[allow(dead_code)] // Maison publique : site.rs. Conservé pour les écrans qui s'appuient encore sur cette coquille.
@@ -26,26 +44,44 @@ pub fn home(user: Option<&AuthUser>, csrf: Option<&str>) -> String {
             esc(&u.full_name), esc(&u.role), esc(&u.pillar), esc(c)),
         _ => "<p><a href=\"/login\">Se connecter</a></p>".into(),
     };
-    layout("SOLOB+", &format!("<div class=\"card\"><h1>SOLOB+ — One Leg on School, One Leg on Business</h1><p>SOLOB School (académique), SOLOB Business (talents et livraison de projets), SOLOB Core (identité, sécurité, audit).</p>{who}</div>"))
+    page("SOLOB+", &format!("<div class=\"card\"><h1>SOLOB+ — One Leg on School, One Leg on Business</h1><p>SOLOB School (académique), SOLOB Business (talents et livraison de projets), SOLOB Core (identité, sécurité, audit).</p>{who}</div>"))
 }
 
 pub fn login(error: Option<&str>) -> String {
-    let e = error
-        .map(|m| format!("<p class=\"err\">{}</p>", esc(m)))
-        .unwrap_or_default();
-    layout("Connexion — SOLOB+", &format!("<div class=\"card\"><h1>Connexion</h1>{e}<form method=\"post\" action=\"/login\"><label>Email<input name=\"email\" type=\"email\" required></label><label>Mot de passe<input name=\"password\" type=\"password\" required></label><button>Se connecter</button></form></div>"))
+    crate::shell::login_document(error)
 }
 
 pub fn pillar(title: &str, user: Option<&AuthUser>, denied: Option<String>) -> String {
     let body = match (user, denied) {
-        (_, Some(m)) => format!("<p class=\"err\">Accès refusé : {}</p><p><a href=\"/login\">Se connecter avec un autre compte</a></p>", esc(&m)),
-        (Some(u), None) => format!("<p>Bienvenue {} ({}).</p><p>Les fonctions de ce pilier sont exposées via l'API <code>/api/…</code> ; les écrans complets sont en cours de migration.</p>", esc(&u.full_name), esc(&u.role)),
+        (_, Some(m)) => {
+            let next = user
+                .map(|u| crate::shell::home_for(&u.role))
+                .unwrap_or("/login");
+            let label = if user.is_some() {
+                "Retour à mon espace"
+            } else {
+                "Se connecter"
+            };
+            format!(
+                "<p class=\"err\">Accès refusé : {}</p><p><a class=\"btn\" href=\"{next}\">{label}</a></p>",
+                esc(&m)
+            )
+        }
+        (Some(u), None) => format!("<p>Bienvenue {} ({}).</p>", esc(&u.full_name), esc(&u.role)),
         (None, None) => String::new(),
     };
-    layout(
-        title,
-        &format!("<div class=\"card\"><h1>{}</h1>{body}</div>", esc(title)),
-    )
+    match user {
+        Some(u) => app_page(
+            u,
+            "",
+            title,
+            &format!("<div class=\"card\"><h1>{}</h1>{body}</div>", esc(title)),
+        ),
+        None => page(
+            title,
+            &format!("<div class=\"card\"><h1>{}</h1>{body}</div>", esc(title)),
+        ),
+    }
 }
 
 /// Signed-in strip shown on the public homepage (escaped values, CSRF-protected logout form).

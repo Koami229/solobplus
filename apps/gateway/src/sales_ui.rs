@@ -9,7 +9,7 @@ use axum::{
 use serde_json::json;
 use std::collections::HashMap;
 
-const ROLES: &[&str] = &["reviewer", "operator", "admin", "finance"];
+const ROLES: &[&str] = &["commercial", "operator", "admin", "finance"];
 const CATEGORIES: &[&str] = &[
     "AFRICAN_LANG_TRANSCRIPTION_ANNOTATION",
     "TRANSLATION_LINGUISTIC_VALIDATION",
@@ -483,18 +483,49 @@ fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
     let err = err
         .map(|m| format!("<p class=\"err\">{}</p>", ui::esc(m)))
         .unwrap_or_default();
-    let mut items = String::new();
+    let cols = ["Qualifié", "Proposition", "Négociation", "Gagné"];
+    let mut buckets = [String::new(), String::new(), String::new(), String::new()];
+    let mut counts = [0, 0, 0, 0];
+    for row in rows {
+        let key = format!("{} {}", row.step, row.status);
+        let i = if key.contains("sent") || key.contains("won") || row.status == "completed" {
+            3
+        } else if key.contains("negot") || key.contains("human") || key.contains("finance") {
+            2
+        } else if key.contains("draft") || key.contains("propos") || key.contains("quote") {
+            1
+        } else {
+            0
+        };
+        counts[i] += 1;
+        let who = if row.name.trim().is_empty() {
+            row.id.as_str()
+        } else {
+            row.name.as_str()
+        };
+        buckets[i].push_str(&format!(
+            "<a class=\"deal\" href=\"/ventes/{}\"><div><strong>{}</strong></div><div class=\"muted\">{}</div><div class=\"muted\">{}</div></a>",
+            ui::esc(&row.id),
+            ui::esc(who),
+            ui::esc(&row.step),
+            ui::esc(&row.status)
+        ));
+    }
+    let mut items = String::from("<div class=\"kan\">");
+    for (i, name) in cols.iter().enumerate() {
+        let body = if counts[i] == 0 {
+            "<p class=\"empty\">Aucun dossier.</p>".to_string()
+        } else {
+            buckets[i].clone()
+        };
+        items.push_str(&format!(
+            "<div class=\"c\"><h4><span>{name}</span><span>{}</span></h4>{body}</div>",
+            counts[i]
+        ));
+    }
+    items.push_str("</div>");
     if rows.is_empty() {
         items.push_str("<p>Aucun dossier de vente.</p>");
-    }
-    for row in rows {
-        items.push_str(&format!(
-            "<li><a href=\"/ventes/{}\">{}</a> — {} ({status})</li>",
-            ui::esc(&row.id),
-            ui::esc(&row.name),
-            ui::esc(&row.step),
-            status = ui::esc(&row.status)
-        ));
     }
     let options: String = CATEGORIES
         .iter()
@@ -503,7 +534,7 @@ fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
     format!(
         "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Ventes</p><h1>Demandes</h1>{err}\
 <p class=\"lede\">L'écriture propose. Une personne approuve le brouillon. La comptabilité approuve le montant en cents USD. L'envoi est un clic séparé. Aucun seuil de montant.</p>\
-<ul>{items}</ul>\
+{items}\
 <h2>Saisie SOLOB+ Closer</h2>\
 <p class=\"note\">Un prospect saisi ici ouvre le même parcours qu'une demande de contact. Aucun client n'est inventé.</p>\
 <form class=\"form\" method=\"post\" action=\"/ventes\">\

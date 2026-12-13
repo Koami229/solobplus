@@ -103,3 +103,7 @@ pe AS (SELECT n.kind, n.language, COALESCE(SUM(m1.c*m2.c),0)/(n.n*n.n) AS pe FRO
 SELECT n.kind, n.language, n.n::int AS items_double_relus, n.po AS accord_observe,
        CASE WHEN pe.pe = 1 THEN CASE WHEN n.po = 1 THEN 1.0 ELSE 0.0 END ELSE (n.po - pe.pe)/(1 - pe.pe) END AS kappa
 FROM n JOIN pe ON pe.kind=n.kind AND pe.language=n.language;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON ai_reviewer_profiles, ai_review_items, ai_reviews, ai_review_audit TO solob_app, solob_worker;
+GRANT SELECT ON ai_reviewer_profiles, ai_review_items, ai_reviews, ai_review_audit TO solob_readonly;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO solob_app, solob_worker;

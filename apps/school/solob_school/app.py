@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-SCHOOL_ROLES = {"student", "teacher", "admin"}
+SCHOOL_ROLES = {"student", "teacher", "admin", "contributor"}
 
 from .errors import AppError
 from . import routes, db, wave3

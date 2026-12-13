@@ -64,6 +64,14 @@ pub(crate) fn html(status: u16, body: String) -> Response {
 pub(crate) fn page(title: &str, body: &str) -> String {
     crate::ui::page(title, body)
 }
+fn framed(s: &AppState, u: &rbac::AuthUser, tok: &str, title: &str, body: &str) -> String {
+    crate::ui::app_page(
+        u,
+        &crypto::derive_csrf_token(&s.cfg.session_secret, tok),
+        title,
+        body,
+    )
+}
 pub(crate) fn err_page(title: &str, back: &str, e: AppError) -> Response {
     html(e.status, page(title, &format!("<div class=\"card\"><h1>{}</h1><p class=\"err\">{}</p><p><a href=\"{back}\">Retour</a></p></div>", esc(title), esc(&e.message))))
 }
@@ -431,7 +439,14 @@ pub async fn ui_exam_action(
 
 // ===================== T01 : parcours talent =====================
 const TA_T: &str = "SOLOB Business — Parcours talent";
-pub(crate) const TALENT_ROLES: &[&str] = &["contributor", "reviewer", "operator", "admin"];
+pub(crate) const TALENT_ROLES: &[&str] = &[
+    "contributor",
+    "reviewer",
+    "operator",
+    "admin",
+    "recruiter",
+    "project_lead",
+];
 
 pub async fn ui_talent(State(s): State<AppState>, hm: HeaderMap) -> Response {
     let r: Result<String, AppError> = async {
@@ -488,8 +503,83 @@ async fn talent_page(
     let j = sqlx::query("SELECT skills, test_score, test_passed_at, interview_submitted_at, review_status, review_comment, trial_validated_at, badge_at FROM talent_journeys WHERE user_id=$1")
         .bind(&u.id).fetch_optional(&mut *tx).await.map_err(dbe)?;
     tx.commit().await?;
-    out += "<div class=\"card\"><h1>Mon parcours talent</h1><ol>\
-<li>Test de compétences</li><li>Entretien IA (réponse écrite — placeholder)</li><li>Revue humaine</li><li>Essai supervisé</li><li>Badge</li></ol>";
+    let passed_now = j
+        .as_ref()
+        .and_then(|r| r.get::<Option<DateTime<Utc>>, _>("test_passed_at"))
+        .is_some();
+    let interviewed_now = j
+        .as_ref()
+        .and_then(|r| r.get::<Option<DateTime<Utc>>, _>("interview_submitted_at"))
+        .is_some();
+    let approved_now = j
+        .as_ref()
+        .map(|r| r.get::<String, _>("review_status") == "approved")
+        .unwrap_or(false);
+    let badged_now = j
+        .as_ref()
+        .and_then(|r| r.get::<Option<DateTime<Utc>>, _>("badge_at"))
+        .is_some();
+    let done = if badged_now {
+        5
+    } else if approved_now {
+        4
+    } else if interviewed_now {
+        3
+    } else if passed_now {
+        2
+    } else {
+        1
+    };
+    let journey = crate::shell::steps(
+        &[
+            ("Profil", if done > 0 { "Terminé" } else { "À venir" }),
+            (
+                "Test de compétences",
+                if done > 1 {
+                    "Terminé"
+                } else if done == 1 {
+                    "En cours"
+                } else {
+                    "À venir"
+                },
+            ),
+            (
+                "Entretien",
+                if done > 2 {
+                    "Terminé"
+                } else if done == 2 {
+                    "En cours"
+                } else {
+                    "À venir"
+                },
+            ),
+            (
+                "Contrat",
+                if done > 3 {
+                    "Terminé"
+                } else if done == 3 {
+                    "En cours"
+                } else {
+                    "À venir"
+                },
+            ),
+            (
+                "Première mission",
+                if done > 4 {
+                    "Terminé"
+                } else if done == 4 {
+                    "En cours"
+                } else {
+                    "À venir"
+                },
+            ),
+        ],
+        done,
+    );
+    out += &format!("<div class=\"heroband hb-violet\"><div><h2>Salut, {}</h2><p>Parcours en cinq étapes. Rien n'est inventé : les étapes suivent ton dossier.</p></div></div>\
+<div class=\"card\"><div class=\"card-h\"><h3>Ton parcours d'intégration</h3></div>{journey}\
+<p class=\"muted\">Étape 1 : le test. Ensuite l'entretien, la Revue humaine, puis le Badge.</p></div>\
+<div class=\"card\"><h1>Mon parcours talent</h1>", esc(&u.full_name));
     let passed = j
         .as_ref()
         .and_then(|r| r.get::<Option<DateTime<Utc>>, _>("test_passed_at"))
@@ -522,7 +612,7 @@ async fn talent_page(
         }
     }
     out += "</div><p><a href=\"/annotation\">Annotation audio (transcription, traduction)</a> · <a href=\"/business\">Retour à Business</a></p>";
-    Ok(page(TA_T, &out))
+    Ok(framed(s, u, tok, TA_T, &out))
 }
 
 pub async fn ui_talent_action(
@@ -593,7 +683,14 @@ pub async fn ui_talent_action(
 
 // ===================== C01 / C02 : demande client, appel, shortlist =====================
 const CL_T: &str = "SOLOB Business — Espace client";
-pub(crate) const CLIENT_ROLES: &[&str] = &["org_client", "reviewer", "operator", "admin"];
+pub(crate) const CLIENT_ROLES: &[&str] = &[
+    "org_client",
+    "reviewer",
+    "operator",
+    "admin",
+    "commercial",
+    "project_lead",
+];
 
 /// Créneau d'appel de 15 min saisi à l'heure du Bénin : jours ouvrés, 09:00–16:45, quarts d'heure, au moins 2 h à l'avance.
 pub fn parse_slot(v: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, AppError> {
@@ -638,6 +735,10 @@ async fn client_page(
     let hid = hidden(s, tok);
     let staff = STAFF.contains(&u.role.as_str());
     let mut out = fl.map(|m| flash(&m)).unwrap_or_default();
+    out += &format!(
+        "<div class=\"heroband hb-indigo\"><div><h2>Bonjour, {}</h2><p>Tes besoins, devis et livraisons. Les montants affichés viennent de tes dossiers, jamais d'une démo figée.</p></div></div>",
+        esc(&u.full_name)
+    );
     if !staff {
         let tzo: String = (-12..=14)
             .map(|h: i64| {
@@ -730,7 +831,7 @@ async fn client_page(
         out += "</div>";
     }
     out += "</div><p><a href=\"/enterprise/quotes\">Demander un devis (tarification sur devis)</a> · <a href=\"/business\">Retour à Business</a></p>";
-    Ok(page(CL_T, &out))
+    Ok(framed(s, u, tok, CL_T, &out))
 }
 
 pub async fn ui_client_action(

@@ -9,7 +9,7 @@ use axum::{
 use serde_json::json;
 use std::collections::HashMap;
 
-const ROLES: &[&str] = &["reviewer", "operator", "admin", "finance"];
+const ROLES: &[&str] = &["admin"];
 
 pub async fn page(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
     let issued = site::issue_csrf(&s.cfg, &hm);

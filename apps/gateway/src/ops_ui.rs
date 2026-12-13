@@ -9,7 +9,7 @@ use axum::{
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-const ROLES: &[&str] = &["reviewer", "operator", "admin", "finance"];
+const ROLES: &[&str] = &["support_agent", "buyer", "operator", "admin", "finance"];
 
 #[derive(Clone, Copy)]
 struct Desk {

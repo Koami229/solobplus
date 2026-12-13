@@ -28,6 +28,12 @@ ACCOUNTS = {
     "reviewer": "reviewer.kossi@synthetic.solob.local",
     "operator": "operator.solob@synthetic.solob.local",
     "admin": "admin@synthetic.solob.local",
+    "finance": "finance.aya@synthetic.solob.local",
+    "commercial": "commercial.sewa@synthetic.solob.local",
+    "recruiter": "rh.esi@synthetic.solob.local",
+    "project_lead": "projet.koffi@synthetic.solob.local",
+    "support_agent": "support.mawuli@synthetic.solob.local",
+    "buyer": "achats.ama@synthetic.solob.local",
 }
 
 

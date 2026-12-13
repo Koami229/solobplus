@@ -33,6 +33,7 @@ MIGRATIONS = [
     ROOT / "db/migrations/024_support_purchasing.sql",
     ROOT / "db/migrations/025_org_isolation.sql",
     ROOT / "db/migrations/026_notifications.sql",
+    ROOT / "db/migrations/027_architecture_roles.sql",
 ]
 
 

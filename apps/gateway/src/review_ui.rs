@@ -154,7 +154,7 @@ async fn render_queue(
         }
         out += "</table></div>";
     }
-    Ok(crate::ui::page(TITLE, &format!("<div class=\"card\"><h1>{TITLE}</h1><p>Relecteur : {} ({}). Double relecture en aveugle : les décisions des autres relecteurs ne sont pas affichées.</p></div>{out}",
+    Ok(crate::ui::app_page(&u, &crypto::derive_csrf_token(&s.cfg.session_secret, &tok), TITLE, &format!("<div class=\"card\"><h1>{TITLE}</h1><p>Relecteur : {} ({}). Double relecture en aveugle : les décisions des autres relecteurs ne sont pas affichées.</p></div>{out}",
         esc(&u.full_name), esc(&u.role))))
 }
 
