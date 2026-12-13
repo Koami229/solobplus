@@ -60,6 +60,10 @@ The engine lives in `apps/flow` (`solob_flow`).
 
 `/flux` lists every dossier waiting for a person, across Staffing, Sales, Finance, Support and Purchasing. A finance step is labelled for Comptabilité et Finance. The administrator can type an initial amount and cannot approve it. `/flux/domaines` counts dossiers. `/flux/regles` shows the stored rules and does not edit them. Each dossier page has a « Pourquoi ? » panel taken from the notes already on the dossier. `/commande` shows a short timeline, the dead steps an administrator may retry, and the recorded AI-call duration. No cost is stored, so none is shown. `/flux/direct` is a short server-sent event with the pending counts. Nothing on these pages sends a message.
 
+### Observability
+
+Each HTTP service answers `/healthz` (the process is up) and `/readyz` (the database answers). The gateway also keeps `/api/health`. `/metrics` is Prometheus text: queue depth, dead steps, the oldest human wait, and the recorded AI-call duration. Token counts and cost are not stored, so they are not emitted. A 16-character correlation id travels from the gateway to Flow, Business and School, and is written on the grader log line. A longer inbound id is ignored so a secret is not copied into the log. Log lines contain the method, the path without a query string, the status and the latency. They do not contain message bodies, addresses or secrets.
+
 Currency of record for new amounts is `amounts.currency = USD` in `flow_config`. Further USD threshold keys exist and are NULL. They are not consulted.
 
 `audit_events` and `step_runs` are append-only. A trigger refuses UPDATE, DELETE, and TRUNCATE, including for the table owner. `solob_app` and `solob_worker` can insert and read those tables; they cannot change or remove a row. Amount changes, human decisions, and status changes store `before_state` and `after_state`. Other audit rows leave those columns empty.

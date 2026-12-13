@@ -1,6 +1,7 @@
 """Side effects for the staffing flow. Callers own the transaction."""
 from __future__ import annotations
 import json
+import logging
 import secrets
 
 from psycopg.types.json import Json
@@ -24,6 +25,15 @@ def new_id(prefix: str) -> str:
 
 
 def run(conn, name: str, inst: Instance) -> dict:
+    from .observe import REQUEST_ID
+    logging.getLogger("solob_flow").info(json.dumps({
+        "service": "solob-flow",
+        "event": "step",
+        "request_id": REQUEST_ID.get(),
+        "run_id": inst.id,
+        "step": inst.current_step,
+        "handler": name,
+    }, ensure_ascii=True))
     from . import finance as fin
     from . import operations as ops
     fn = {

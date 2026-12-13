@@ -34,14 +34,15 @@ pub async fn after_talent_application(s: &AppState, inquiry_id: &str) -> Option<
         "{}/v1/inquiries/{inquiry_id}/start",
         base.trim_end_matches('/')
     );
-    let sent = s
+    let mut req = s
         .http
         .post(url)
         .header("x-solob-service-secret", &s.cfg.service_secret)
-        .timeout(Duration::from_secs(20))
-        .json(&json!({}))
-        .send()
-        .await;
+        .timeout(Duration::from_secs(20));
+    if let Some(rid) = crate::observe::current_request_id() {
+        req = req.header(crate::observe::HEADER, rid);
+    }
+    let sent = req.json(&json!({})).send().await;
     match sent {
         Ok(res) if res.status().is_success() => {
             Some(Redirect::to("/staffing/suivi").into_response())
@@ -72,14 +73,15 @@ pub async fn after_quote(s: &AppState, inquiry_id: &str) {
         "{}/v1/quotes/{inquiry_id}/start",
         base.trim_end_matches('/')
     );
-    let sent = s
+    let mut req = s
         .http
         .post(url)
         .header("x-solob-service-secret", &s.cfg.service_secret)
-        .timeout(Duration::from_secs(20))
-        .json(&json!({}))
-        .send()
-        .await;
+        .timeout(Duration::from_secs(20));
+    if let Some(rid) = crate::observe::current_request_id() {
+        req = req.header(crate::observe::HEADER, rid);
+    }
+    let sent = req.json(&json!({})).send().await;
     if let Err(e) = sent {
         tracing::warn!(error = %e, "sales flow start unreachable");
     }
@@ -790,6 +792,9 @@ pub(crate) async fn call_flow(
         .header("x-solob-service-secret", &s.cfg.service_secret)
         .timeout(Duration::from_secs(20))
         .json(&body);
+    if let Some(rid) = crate::observe::current_request_id() {
+        req = req.header(crate::observe::HEADER, rid);
+    }
     if let Some(u) = user {
         req = req
             .header("x-solob-user-id", &u.id)

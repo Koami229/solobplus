@@ -29,6 +29,12 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .merge(site::routes())
         .route("/api/health", get(health))
+        .route("/healthz", get(live))
+        .route("/api/healthz", get(live))
+        .route("/readyz", get(health))
+        .route("/api/readyz", get(health))
+        .route("/metrics", get(metrics))
+        .route("/api/metrics", get(metrics))
         .route("/api/auth", get(me).post(auth_post))
         .route("/api/admin/overview", get(admin_overview))
         .route("/api/admin", get(admin_get).post(admin_post))
@@ -95,15 +101,70 @@ pub fn router(state: AppState) -> Router {
         .route("/static/home.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], demo::HOME_CSS) }))
         .route("/static/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], ui::CSS) }))
         .layer(middleware::from_fn(move |req: Request, next: Next| async move {
-            // Journal structuré (JSON) : méthode, chemin sans query string (aucun jeton ni donnée personnelle), statut, durée.
-            let (method, path, t0) = (req.method().clone(), req.uri().path().to_string(), std::time::Instant::now());
-            let mut res = next.run(req).await;
-            tracing::info!(target: "http", method = %method, path = %path, status = res.status().as_u16(), latency_ms = t0.elapsed().as_millis() as u64, "request");
+            // JSON log: method, path without the query, status, latency, correlation id.
+            // The id is 16 hex characters. A longer inbound value is ignored so a secret is not written.
+            let incoming = req.headers().get(crate::observe::HEADER).and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+            let rid = crate::observe::accept_request_id(incoming.as_deref());
+            let (method, path, t0) = (req.method().clone(), crate::observe::safe_path(req.uri().path()), std::time::Instant::now());
+            let mut res = crate::observe::REQUEST_ID.scope(rid.clone(), next.run(req)).await;
+            let latency_ms = t0.elapsed().as_millis() as u64;
+            crate::observe::note_request(latency_ms);
+            tracing::info!(target: "http", request_id = %rid, method = %method, path = %path, status = res.status().as_u16(), latency_ms, "request");
+            if let Ok(value) = rid.parse() {
+                res.headers_mut().insert(crate::observe::HEADER, value);
+            }
             for (k, v) in h::security_headers(prod) { res.headers_mut().insert(k, v.parse().unwrap()); }
             res.headers_mut().remove("x-powered-by");
             res
         }))
         .with_state(state)
+}
+
+async fn live() -> impl IntoResponse {
+    Json(json!({"ok": true, "service": "solob-core-gateway", "check": "live"}))
+}
+
+async fn metrics(State(s): State<AppState>) -> impl IntoResponse {
+    let (requests, latency) = crate::observe::gateway_counters();
+    let mut lines = vec![
+        "solob_gateway_up 1".to_string(),
+        format!("solob_gateway_http_requests {requests}"),
+        format!("solob_gateway_http_latency_ms {latency}"),
+        "# No token count and no cost are stored.".to_string(),
+    ];
+    let stats = async {
+        let mut tx = crate::db::staff_tx(&s.pool).await?;
+        let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM step_jobs WHERE status='pending'")
+            .fetch_one(&mut *tx).await.unwrap_or(0);
+        let dead: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM step_jobs WHERE status='dead'")
+            .fetch_one(&mut *tx).await.unwrap_or(0);
+        let (waiting, oldest): (i64, f64) = sqlx::query_as(
+            "SELECT COUNT(*)::bigint, COALESCE(MAX(EXTRACT(EPOCH FROM (now() - created_at))), 0)::float8 FROM human_tasks WHERE status='pending'",
+        ).fetch_one(&mut *tx).await.unwrap_or((0, 0.0));
+        let calls: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_calls").fetch_one(&mut *tx).await.unwrap_or(0);
+        let duration: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(duration_ms), 0) FROM ai_calls").fetch_one(&mut *tx).await.unwrap_or(0);
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>((pending, dead, waiting, oldest as i64, calls, duration))
+    }.await;
+    match stats {
+        Ok((pending, dead, waiting, oldest, calls, duration)) => {
+            lines.push("solob_gateway_database_up 1".into());
+            lines.push(format!("solob_step_jobs_pending {pending}"));
+            lines.push(format!("solob_step_jobs_dead {dead}"));
+            lines.push(format!("solob_human_tasks_pending {waiting}"));
+            lines.push(format!("solob_human_wait_oldest_seconds {oldest}"));
+            lines.push(format!("solob_ai_calls {calls}"));
+            lines.push(format!("solob_ai_duration_ms {duration}"));
+        }
+        Err(_) => lines.push("solob_gateway_database_up 0".into()),
+    }
+    (
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        lines.join("\n") + "\n",
+    )
 }
 
 async fn health(State(s): State<AppState>) -> impl IntoResponse {
@@ -326,6 +387,9 @@ async fn proxy(
         .header("x-solob-user-email", &user.email)
         .header("content-type", "application/json")
         .timeout(std::time::Duration::from_secs(15));
+    if let Some(rid) = crate::observe::current_request_id() {
+        rb = rb.header(crate::observe::HEADER, rid);
+    }
     if !body.is_empty() {
         rb = rb.body(body.to_vec());
     }
