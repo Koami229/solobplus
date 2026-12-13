@@ -64,13 +64,13 @@ fn cookie_pair(hm: &axum::http::HeaderMap) -> (String, String) {
     for v in hm.get_all("set-cookie") {
         let v = v.to_str().unwrap();
         let kv = v.split(';').next().unwrap();
-        if kv.starts_with("solob_session=") {
-            s = kv["solob_session=".len()..].into();
+        if let Some(value) = kv.strip_prefix("solob_session=") {
+            s = value.into();
             assert!(v.contains("HttpOnly"));
             assert!(v.contains("SameSite=Lax"));
         }
-        if kv.starts_with("solob_csrf=") {
-            c = kv["solob_csrf=".len()..].into();
+        if let Some(value) = kv.strip_prefix("solob_csrf=") {
+            c = value.into();
             assert!(!v.contains("HttpOnly"));
         }
     }

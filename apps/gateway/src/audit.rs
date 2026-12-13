@@ -2,6 +2,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 /// Best-effort audit write (never contains passwords, hashes or secrets).
+#[allow(clippy::too_many_arguments)]
 pub async fn record(
     pool: &PgPool,
     actor: Option<(&str, &str)>,
@@ -30,6 +31,7 @@ pub async fn record(
 }
 
 /// Same write, with the state before and after a decision or a status change.
+#[allow(clippy::too_many_arguments)]
 pub async fn record_change(
     pool: &PgPool,
     actor: Option<(&str, &str)>,
@@ -59,6 +61,7 @@ pub async fn record_change(
     .await;
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn write(
     pool: &PgPool,
     actor: Option<(&str, &str)>,

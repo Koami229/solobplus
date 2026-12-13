@@ -427,7 +427,7 @@ fn forms(csrf: &str, desk: Desk, id: &str, step: &str, role: &str) -> String {
     let may_decide = if money {
         role == "finance"
     } else {
-        human && role != ""
+        human && !role.is_empty()
     };
     if human && may_decide {
         out.push_str(&format!(

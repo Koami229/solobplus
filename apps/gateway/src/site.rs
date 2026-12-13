@@ -757,7 +757,7 @@ async fn privacy(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, A
             "",
             &issued.token,
             user.as_ref(),
-            &privacy_main(),
+            privacy_main(),
         ),
         &issued,
     ))

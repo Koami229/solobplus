@@ -2,7 +2,6 @@
 from __future__ import annotations
 import sys
 from pathlib import Path
-from .errors import AppError
 
 _GRADING = Path(__file__).resolve().parents[2] / "grading"
 if str(_GRADING) not in sys.path:

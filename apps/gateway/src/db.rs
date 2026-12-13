@@ -117,7 +117,7 @@ pub async fn migrate(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
                 .fetch_one(&mut *conn).await.unwrap_or(false);
             !applied
         };
-        if !pending_owner_transfer { migrator(&mut *conn).await?; }
+        if !pending_owner_transfer { migrator(&mut conn).await?; }
         for (name, sql) in MIGRATIONS {
             let exists: bool = sqlx::query_scalar(
                 "SELECT to_regclass('public.schema_migrations') IS NOT NULL AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)")
@@ -131,7 +131,7 @@ pub async fn migrate(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
             sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES ($1, NOW()) ON CONFLICT (version) DO NOTHING")
                 .bind(name).execute(&mut *conn).await?;
             applied.push(name.to_string());
-            if *name == "018_force_rls_runtime_roles.sql" { migrator(&mut *conn).await?; }
+            if *name == "018_force_rls_runtime_roles.sql" { migrator(&mut conn).await?; }
         }
         Ok(applied)
     }.await;

@@ -249,15 +249,16 @@ async fn business_forms_require_csrf_and_forward_typed_json() {
     let (st, html) = send(&c.r, form("/business/create_assign_task", &c.ck, &format!(
         "csrf={}&projectId=prj_1&title=T&instructions=I&languageCode=fon&assignedContributorId=u1&assignedReviewerId=&compensationCents=1200", c.csrf))).await;
     assert_eq!(st, StatusCode::OK, "{html}");
-    let l = c.blog.lock().unwrap();
-    let (_, hm, b) = l.iter().find(|(p, _, _)| p == "/actions").unwrap();
-    assert_eq!(b["action"], "create_assign_task");
-    assert_eq!(b["compensationCents"], 1200.0);
-    assert!(b["assignedReviewerId"].is_null());
-    assert!(b.get("csrf").is_none(), "csrf token must not leak upstream");
-    assert_eq!(hm["x-solob-user-role"], "operator");
-    assert_eq!(hm["x-solob-user-id"], c.uid.as_str());
-    drop(l);
+    {
+        let l = c.blog.lock().unwrap();
+        let (_, hm, b) = l.iter().find(|(p, _, _)| p == "/actions").unwrap();
+        assert_eq!(b["action"], "create_assign_task");
+        assert_eq!(b["compensationCents"], 1200.0);
+        assert!(b["assignedReviewerId"].is_null());
+        assert!(b.get("csrf").is_none(), "csrf token must not leak upstream");
+        assert_eq!(hm["x-solob-user-role"], "operator");
+        assert_eq!(hm["x-solob-user-id"], c.uid.as_str());
+    }
     let (st, html) = send(
         &c.r,
         form(
