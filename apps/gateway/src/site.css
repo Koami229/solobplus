@@ -75,6 +75,8 @@ body[data-theme=night] .ai .ai-h{color:var(--cyan)}
 .sp{flex:1}
 .grid{display:grid;gap:16px}.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}
 .kpi{padding:16px 18px}.kpi .l{color:var(--tx2);font-size:12px;font-weight:500}.kpi .v{font-family:var(--display);font-size:26px;font-weight:700;margin:4px 0 2px}.kpi .d{font-size:12px;font-weight:600}
+.kpi.xl .v{font-size:40px;line-height:1.1}
+.hc-act{display:flex;gap:8px;margin-top:12px}
 .up{color:var(--ok)}.down{color:var(--bad)}
 .bar{height:7px;border-radius:99px;background:var(--surf2);overflow:hidden}.bar>i{display:block;height:100%;background:linear-gradient(90deg,var(--ac),var(--ac2));border-radius:99px}
 .tbl{width:100%;border-collapse:collapse}
@@ -221,7 +223,7 @@ body[data-theme=night] .page{background:radial-gradient(900px 300px at 80% -10%,
 .rule{display:flex;gap:9px;align-items:flex-start;font-size:12.5px;padding:6px 0;color:var(--tx2)}
 .rule b.k{width:16px;height:16px;border-radius:50%;display:grid;place-items:center;font-size:10px;color:#fff;flex:none;margin-top:1px}
 .rule b.ok{background:var(--ok)}.rule b.w{background:var(--warn)}
-.act{display:flex;gap:10px;align-items:center;padding-top:10px;border-top:1px solid var(--line);margin-top:auto}
+.act{display:flex;gap:10px;align-items:center;padding-top:10px;border-top:1px solid var(--line);margin-top:0;flex-wrap:wrap}
 .kan{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
 .kan .c{background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:10px;display:flex;flex-direction:column;gap:9px;min-height:350px}
 .kan .c h4{display:flex;justify-content:space-between;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--tx2);padding:2px 4px}
@@ -330,8 +332,8 @@ details.fold .fold-b{padding:0 16px 16px}
 .login .l .muted,.login .l .faint{color:#D7DEF5}
 html.intro-lock,html.intro-lock body{overflow:hidden}
 .page{min-height:calc(100vh - 56px)}
-.cols3.fill{min-height:560px}
-.fill{min-height:520px}
+.cols3.fill{min-height:0}
+.fill{min-height:0}
 .fill-sm{min-height:320px}
 .card.fill{min-height:520px}
 .g-cmd{grid-template-columns:1.4fr .9fr .9fr}

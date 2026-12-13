@@ -89,7 +89,8 @@ async fn support_and_purchasing_pages_keep_settings_empty() {
     .await;
     assert_eq!(st, StatusCode::OK, "{page}");
     assert!(page.contains("Aucun message"));
-    assert!(page.contains("support.sla.hours"));
+    assert!(page.contains("Délai de réponse"));
+    assert!(page.contains("à définir par l"));
     assert!(!page.contains("<script"));
     let (st, achats) = send(
         &r,
@@ -101,7 +102,8 @@ async fn support_and_purchasing_pages_keep_settings_empty() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{achats}");
-    assert!(achats.contains("purchasing.reminder.days"));
+    assert!(achats.contains("Délai de relance"));
+    assert!(achats.contains("à définir par l"));
     assert!(achats.contains("Aucun fournisseur"));
     let body = format!("csrf={csrf}&source_text=categorie%3A%20materiel");
     let (st, stored) = send(

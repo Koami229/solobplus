@@ -113,20 +113,32 @@ pub async fn render(
         out += &r;
     }
 
-    out += "<div class=\"card\"><h2>Projets</h2><table class=\"tbl\"><thead><tr><th>Projet</th><th>Statut</th><th>Montant</th></tr></thead><tbody>";
+    let mut tiles = String::new();
+    for p in &projects {
+        tiles.push_str(&format!(
+            "<div class=\"card kpi\"><div class=\"l\">{}</div><div class=\"v num\">{}</div><div class=\"d\">{}</div></div>",
+            esc(&crate::present::clean(&s_(p, "title"))),
+            esc(&project_money(p)),
+            crate::present::status_pill(&s_(p, "status"))
+        ));
+    }
+    if tiles.is_empty() {
+        tiles.push_str("<div class=\"card kpi\"><div class=\"l\">Projets</div><div class=\"v\">0</div><div class=\"d\">aucun dossier</div></div>");
+    }
+    out += &format!(
+        "<div class=\"grid g3\">{tiles}</div><div class=\"card\"><h2>Projets</h2><table class=\"tbl\"><thead><tr><th>Projet</th><th>Organisation</th><th>Statut</th><th>Montant</th></tr></thead><tbody>"
+    );
     if projects.is_empty() {
-        out += "<tr><td colspan=\"3\">Aucun projet.</td></tr>";
+        out += "<tr><td colspan=\"4\">Aucun projet.</td></tr>";
     }
     for p in &projects {
+        let org = crate::present::clean(&s_(p, "organization_name"));
         out += &format!(
-            "<tr><td><strong>{}</strong></td><td>{}</td><td class=\"num\">{}</td></tr>",
+            "<tr><td><strong>{}</strong></td><td>{}</td><td>{}</td><td class=\"num\">{}</td></tr>",
             esc(&crate::present::clean(&s_(p, "title"))),
+            esc(&org),
             crate::present::status_pill(&s_(p, "status")),
-            esc(&crate::present::clean(&format!(
-                "{} {}",
-                s_(p, "budget_amount"),
-                s_(p, "budget_currency")
-            )))
+            esc(&project_money(p))
         );
     }
     out += "</tbody></table></div>";
@@ -173,7 +185,7 @@ pub async fn render(
 <label>Projet<select name=\"projectId\">{popts}</select></label><label>Titre<input name=\"title\" required></label>\
 <label>Instructions<textarea name=\"instructions\" required></textarea></label><label>Langue<input name=\"languageCode\" required></label>\
 <label>Contributeur (id)<input name=\"assignedContributorId\" required list=\"talents\"></label><label>Relecteur (id)<input name=\"assignedReviewerId\" list=\"talents\"></label>\
-<label>Fichier source (id)<input name=\"sourceFileId\"></label><label>Rémunération (centimes, simulée)<input name=\"compensationCents\" type=\"number\" min=\"0\" required></label>\
+<label>Fichier source (id)<input name=\"sourceFileId\"></label><label>Rémunération simulée (USD)<input name=\"compensationCents\" type=\"number\" min=\"0\" required></label>\
 <button>Assigner</button></form></div>");
         out += &format!("<div class=\"card\"><h2>Livraison finale</h2><form method=\"post\" action=\"/business/finalize_delivery\">{hidden}\
 <label>Projet<select name=\"projectId\">{popts}</select></label><label>Titre<input name=\"title\" required></label>\
@@ -183,22 +195,25 @@ pub async fn render(
             options(&arr(&ws["compensations"]), |c| format!("{} — {} — {}", s_(c, "task_title"), s_(c, "contributor_name"), s_(c, "payment_status"))),
             sel(&["PENDING", "APPROVED", "READY_FOR_PAYOUT", "PAID_SIMULATED", "CANCELLED"]));
     }
-    out += "<div class=\"card\"><h2>Tâches</h2><ul>";
+    out += "<div class=\"card\"><h2>Tâches</h2><table class=\"tbl\"><thead><tr><th>Tâche</th><th>Langue</th><th>Statut</th></tr></thead><tbody>";
+    if tasks.is_empty() {
+        out += "<tr><td colspan=\"3\">Aucune tâche.</td></tr>";
+    }
     for t in &tasks {
         let src = s_(t, "source_file_id");
         let link = if src.is_empty() {
             String::new()
         } else {
-            format!(" — <a href=\"/api/files/{}\">fichier source</a>", esc(&src))
+            format!(" <a href=\"/api/files/{}\">fichier source</a>", esc(&src))
         };
         out += &format!(
-            "<li><strong>{}</strong> — {} — {}{link}</li>",
-            esc(&s_(t, "title")),
-            esc(&s_(t, "language_code")),
-            esc(&s_(t, "status"))
+            "<tr><td><strong>{}</strong>{link}</td><td>{}</td><td>{}</td></tr>",
+            esc(&crate::present::clean(&s_(t, "title"))),
+            esc(&language_fr(&s_(t, "language_code"))),
+            crate::present::status_pill(&s_(t, "status"))
         );
     }
-    out += "</ul></div>";
+    out += "</tbody></table></div>";
     if role == "contributor" || op {
         let mine: Vec<Value> = tasks
             .iter()
@@ -231,17 +246,54 @@ pub async fn render(
             }
         );
     }
-    out += "<div class=\"card\"><h2>Rapports de livraison</h2><ul>";
-    for r in arr(&ws["deliveryReports"]) {
+    let reports = arr(&ws["deliveryReports"]);
+    out += "<div class=\"card\"><h2>Rapports de livraison</h2><table class=\"tbl\"><thead><tr><th>Rapport</th><th>Projet</th><th>Qualité</th></tr></thead><tbody>";
+    if reports.is_empty() {
+        out += "<tr><td colspan=\"3\">Aucun rapport.</td></tr>";
+    }
+    for r in &reports {
+        let score = s_(r, "average_quality_score");
+        let score = if score.is_empty() {
+            "—".into()
+        } else {
+            crate::present::fr_percent(&score)
+        };
         out += &format!(
-            "<li>{} — {} — qualité moyenne {}</li>",
-            esc(&s_(&r, "project_title")),
-            esc(&s_(&r, "title")),
-            esc(&s_(&r, "average_quality_score"))
+            "<tr><td><strong>{}</strong></td><td>{}</td><td class=\"num\">{}</td></tr>",
+            esc(&crate::present::clean(&s_(r, "title"))),
+            esc(&crate::present::clean(&s_(r, "project_title"))),
+            esc(&score)
         );
     }
-    out += "</ul></div>";
-    Ok(crate::ui::app_page(u, &crypto::derive_csrf_token(&s.cfg.session_secret, tok), "SOLOB Business", &format!("<div class=\"card\"><h1>SOLOB Business</h1><p>Espace de {} ({}). Paiements : sandbox uniquement, aucun virement réel.</p></div>{out}", esc(&u.full_name), esc(&u.role))))
+    out += "</tbody></table></div>";
+    let hello = format!(
+        "Espace de {}, {}",
+        crate::present::given_name(&u.full_name),
+        crate::present::role_fr(&u.role)
+    );
+    Ok(crate::ui::app_page(u, &crypto::derive_csrf_token(&s.cfg.session_secret, tok), "SOLOB Business", &format!("<div class=\"heroband hb-indigo\"><div><h2>{}</h2><p>Projets, tâches et livraisons. Les paiements restent simulés.</p></div></div>{out}", esc(&hello))))
+}
+
+fn project_money(p: &Value) -> String {
+    let raw = s_(p, "amount_minor");
+    if let Ok(n) = raw.parse::<i64>() {
+        return crate::present::usd_cents(n);
+    }
+    let raw = s_(p, "budget_amount");
+    if let Ok(n) = raw.parse::<f64>() {
+        return crate::present::usd_cents(n.round() as i64);
+    }
+    "—".into()
+}
+
+fn language_fr(code: &str) -> String {
+    match code {
+        "fon" => "Fon".into(),
+        "yo" => "Yoruba".into(),
+        "fr" => "Français".into(),
+        "en" => "Anglais".into(),
+        other => crate::present::clean(other),
+    }
 }
 
 pub async fn ui_business(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
@@ -341,18 +393,40 @@ async fn offline_page(s: &AppState, u: &rbac::AuthUser, tok: &str) -> String {
         ));
     }
     task_html.push_str("</tbody></table>");
+    let reports: Vec<(String, String)> = if ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(
+            "SELECT dr.title, p.title FROM delivery_reports dr JOIN business_projects p ON p.id = dr.project_id WHERE dr.project_id = ANY($1) ORDER BY dr.finalized_at DESC LIMIT 8",
+        )
+        .bind(&ids)
+        .fetch_all(&s.pool)
+        .await
+        .unwrap_or_default()
+    };
+    let mut report_html = String::from("<table class=\"tbl\"><thead><tr><th>Rapport</th><th>Projet</th></tr></thead><tbody>");
+    if reports.is_empty() {
+        report_html.push_str("<tr><td colspan=\"2\">Aucun rapport.</td></tr>");
+    }
+    for (title, project) in &reports {
+        report_html.push_str(&format!(
+            "<tr><td><strong>{}</strong></td><td>{}</td></tr>",
+            esc(&crate::present::clean(title)),
+            esc(&crate::present::clean(project))
+        ));
+    }
+    report_html.push_str("</tbody></table>");
     let csrf = crypto::derive_csrf_token(&s.cfg.session_secret, tok);
     crate::ui::app_page(
         u,
         &csrf,
         "SOLOB Business",
         &format!(
-            "<div class=\"card\"><h1>SOLOB Business</h1><p>Espace de {} ({}). Paiements : sandbox uniquement, aucun virement réel.</p>\
-<p class=\"note\">Le service Business n'est pas joignable. Les dossiers déjà enregistrés restent lisibles.</p></div>\
+            "<div class=\"heroband hb-indigo\"><div><h2>Espace de {}, {}</h2><p>Le service Business n'est pas joignable. Les dossiers déjà enregistrés restent lisibles. Les paiements restent simulés.</p></div></div>\
 <div class=\"grid g3\"><div class=\"card\"><h2>Projets</h2>{list}</div>\
 <div class=\"card\"><h2>Tâches</h2>{task_html}</div>\
-<div class=\"card\"><h2>Rapports de livraison</h2><p class=\"empty\">Aucun rapport pour l'instant.</p></div></div>",
-            crate::present::esc_clean(&u.full_name),
+<div class=\"card\"><h2>Rapports de livraison</h2>{report_html}</div></div>",
+            esc(&crate::present::given_name(&u.full_name)),
             esc(crate::present::role_fr(&u.role))
         ),
     )

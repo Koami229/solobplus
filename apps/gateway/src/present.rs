@@ -185,8 +185,19 @@ pub fn ctx_str<'a>(v: &'a serde_json::Value, key: &str) -> &'a str {
     v.get(key).and_then(|x| x.as_str()).unwrap_or("")
 }
 
+pub fn value_i64(v: &serde_json::Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| v.as_u64().and_then(|n| i64::try_from(n).ok()))
+        .or_else(|| v.as_f64().map(|n| n.round() as i64))
+        .or_else(|| {
+            v.as_str()
+                .map(|s| s.trim().replace(' ', "").replace(',', "."))
+                .and_then(|s| s.parse::<f64>().ok().map(|n| n.round() as i64))
+        })
+}
+
 pub fn ctx_i64(v: &serde_json::Value, key: &str) -> Option<i64> {
-    v.get(key).and_then(|x| x.as_i64())
+    v.get(key).and_then(value_i64)
 }
 
 /// A short human reference such as `DV-0142`, or an empty string.
@@ -205,9 +216,118 @@ pub fn human_ref(text: &str) -> String {
 
 pub fn display_title(title: &str, fallback: &str) -> String {
     let t = clean(title);
-    if t.is_empty() || looks_internal(&t) {
-        clean(fallback)
-    } else {
-        t
+    if !t.is_empty() && !looks_internal(&t) {
+        return t;
     }
+    let f = clean(fallback);
+    if !f.is_empty() && !looks_internal(&f) {
+        return f;
+    }
+    "Dossier".into()
+}
+
+/// First given name, without the demonstration prefix.
+pub fn given_name(full: &str) -> String {
+    clean(full)
+        .split_whitespace()
+        .find(|w| w.chars().any(|c| c.is_alphabetic()))
+        .unwrap_or("SOLOB")
+        .to_string()
+}
+
+pub fn workflow_fr(key: &str) -> String {
+    match key {
+        "business_sales_quote" => "Devis commercial".into(),
+        "support_ticket" => "Ticket de support".into(),
+        "finance_document" => "Document financier".into(),
+        "finance_payout_batch" => "Lot de paiements".into(),
+        "staffing_language_mission" => "Mission linguistique".into(),
+        "purchase_request" => "Demande d'achat".into(),
+        other if looks_internal(other) => "Dossier".into(),
+        other => clean(other),
+    }
+}
+
+/// `Risque élevé` / `Risque faible`. English engine words are translated.
+pub fn risk_words(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" => String::new(),
+        "high" | "élevé" | "eleve" | "haut" => "Risque élevé".into(),
+        "low" | "faible" | "bas" => "Risque faible".into(),
+        "medium" | "moyen" | "moderate" | "mid" => "Risque moyen".into(),
+        "money" | "financier" => "Risque financier".into(),
+        other if looks_internal(other) => String::new(),
+        other => format!("Risque {other}"),
+    }
+}
+
+pub fn risk_kind(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "low" | "faible" | "bas" => "ok",
+        "high" | "élevé" | "eleve" | "haut" | "money" | "financier" => "bad",
+        _ => "warn",
+    }
+}
+
+/// One decimal, French comma: `85,0 %`.
+pub fn fr_percent(raw: &str) -> String {
+    let t = raw.trim().replace(',', ".");
+    if t.is_empty() {
+        return "0,0 %".into();
+    }
+    match t.parse::<f64>() {
+        Ok(n) => {
+            let s = format!("{n:.1}").replace('.', ",");
+            format!("{s} %")
+        }
+        Err(_) => format!("{} %", clean(raw)),
+    }
+}
+
+pub fn fr_date(raw: &str) -> String {
+    let parts: Vec<&str> = raw.trim().split('-').collect();
+    if parts.len() != 3 {
+        return clean(raw);
+    }
+    let months = [
+        "", "janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.",
+        "nov.", "déc.",
+    ];
+    let month: usize = parts[1].parse().unwrap_or(0);
+    let day: i64 = parts[2].parse().unwrap_or(0);
+    if month == 0 || month > 12 || day == 0 {
+        return clean(raw);
+    }
+    format!("{day} {} {}", months[month], parts[0])
+}
+
+pub fn setting_line(label: &str, value: Option<&str>) -> String {
+    match value.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) => format!("{label} : {v}"),
+        None => format!("{label} : à définir par l'administration"),
+    }
+}
+
+/// Visible copy: drop demonstration markers, config keys and cent wording.
+pub fn public_text(raw: &str) -> String {
+    let mut s = clean(raw);
+    const KEYS: &[&str] = &[
+        "finance.variance.tolerance_pct",
+        "finance.reminder.days",
+        "finance.payment.provider",
+        "finance.mobile_money",
+        "finance.extraction.model",
+        "support.sla.hours",
+        "support.reply.transport",
+        "purchasing.reminder.days",
+        "purchasing.budget.default_usd",
+        "montant_cents",
+        "amount_cents",
+        "en cents USD",
+        "cents USD",
+    ];
+    for key in KEYS {
+        s = s.replace(key, " ");
+    }
+    clean(&s)
 }

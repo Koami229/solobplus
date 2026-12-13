@@ -176,7 +176,7 @@ pub async fn item_post(
                     &issued.token,
                     &row,
                     &u.role,
-                    Some("Indiquez le nouveau montant en cents USD."),
+                    Some("Indiquez le nouveau montant."),
                 ),
             ));
         };
@@ -486,6 +486,8 @@ fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
     let cols = ["Qualifié", "Proposition", "Négociation", "Gagné"];
     let mut buckets = [String::new(), String::new(), String::new(), String::new()];
     let mut counts = [0, 0, 0, 0];
+    let mut sums = [0i64, 0, 0, 0];
+    let mut picked = String::new();
     for row in rows {
         let key = format!("{} {}", row.step, row.status);
         let i = if key.contains("sent") || key.contains("won") || row.status == "completed" {
@@ -521,12 +523,11 @@ fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
             _ => i,
         };
         counts[i] += 1;
-        let money = row
-            .context
-            .get("amount_minor")
-            .and_then(|v| v.as_i64())
-            .map(crate::present::usd_cents)
-            .unwrap_or_else(|| "—".into());
+        let cents = crate::present::ctx_i64(&row.context, "amount_minor");
+        if let Some(n) = cents {
+            sums[i] += n;
+        }
+        let money = cents.map(crate::present::usd_cents).unwrap_or_default();
         let party = crate::present::clean(
             row.context
                 .get("party")
@@ -535,12 +536,32 @@ fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
                 .unwrap_or(who),
         );
         let label = crate::present::display_title(title, "Opportunité");
+        let money_html = if money.is_empty() {
+            String::new()
+        } else {
+            format!("<span class=\"num\">{}</span>", ui::esc(&money))
+        };
+        if picked.is_empty() {
+            let ai = crate::present::public_text(crate::present::ctx_str(&row.context, "ai"));
+            let ai = if ai.is_empty() {
+                "La proposition s'affichera quand le dossier l'aura enregistrée.".into()
+            } else {
+                ai
+            };
+            picked = format!(
+                "<div class=\"card\"><div class=\"faint\">Opportunité sélectionnée</div><h3>{}</h3><p>{}</p><p class=\"num\"><b>{}</b></p><div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Proposition de l'IA</div><p>{}</p></div><p><a class=\"btn sm\" href=\"/ventes/{}\">Ouvrir le dossier</a></p></div>",
+                ui::esc(&label),
+                ui::esc(&party),
+                ui::esc(&money),
+                ui::esc(&ai),
+                ui::esc(&row.id)
+            );
+        }
         buckets[i].push_str(&format!(
-            "<a class=\"deal\" href=\"/ventes/{}\"><div><strong>{}</strong></div><div class=\"muted\">{}</div><div class=\"row\"><span class=\"num\">{}</span><span class=\"sp\"></span>{}</div></a>",
+            "<a class=\"deal\" href=\"/ventes/{}\"><div><strong>{}</strong></div><div class=\"muted\">{}</div><div class=\"row\">{money_html}<span class=\"sp\"></span>{}</div></a>",
             ui::esc(&row.id),
             ui::esc(&party),
             ui::esc(&label),
-            ui::esc(&money),
             crate::present::status_pill(if stage.is_empty() { row.status.as_str() } else { stage })
         ));
     }
@@ -564,19 +585,24 @@ fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
         .iter()
         .map(|c| format!("<option>{}</option>", ui::esc(c)))
         .collect();
-    let n = rows.len();
-    let qualified = counts[0];
-    let proposed = counts[1];
-    let won = counts[3];
-    format!(
-        "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Ventes</p><h1>Demandes</h1>{err}\
-<p class=\"lede\">L'écriture propose. Une personne approuve le brouillon. La comptabilité approuve le montant en cents USD. L'envoi est un clic séparé. Aucun seuil de montant.</p>\
-<div class=\"grid g4\"><div class=\"card kpi\"><div class=\"l\">Dossiers</div><div class=\"v num\">{n}</div><div class=\"d\">opportunités</div></div>\
-<div class=\"card kpi\"><div class=\"l\">Qualifiés</div><div class=\"v num\">{qualified}</div><div class=\"d\">premier contact</div></div>\
-<div class=\"card kpi\"><div class=\"l\">En proposition</div><div class=\"v num\">{proposed}</div><div class=\"d\">devis à préparer</div></div>\
-<div class=\"card kpi\"><div class=\"l\">Gagnés</div><div class=\"v num\">{won}</div><div class=\"d\">clos</div></div></div>\
+    let pipeline = crate::present::usd_cents(sums.iter().sum());
+    let qualified = crate::present::usd_cents(sums[0]);
+    let proposed = crate::present::usd_cents(sums[1]);
+    let won = crate::present::usd_cents(sums[3]);
+    let head = format!(
+        "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Ventes</p><h1>Pipeline commercial</h1>{err}\
+<p class=\"lede\">L'écriture propose. Une personne approuve le brouillon, puis la comptabilité valide le montant. L'envoi est un clic séparé.</p>\
+<div class=\"grid g4\">{}{}{}{}</div>\
+{picked}\
 {items}\
-<details class=\"fold\"><summary>Nouvelle opportunité</summary><div class=\"fold-b\">\
+",
+        crate::present::kpi("Pipeline", &pipeline, "montant ouvert et clos"),
+        crate::present::kpi("Qualifié", &qualified, "premier contact"),
+        crate::present::kpi("Proposition", &proposed, "devis à préparer"),
+        crate::present::kpi("Gagné", &won, "clos")
+    );
+    format!(
+        "{head}<details class=\"fold\"><summary>Nouvelle opportunité</summary><div class=\"fold-b\">\
 <h2>Saisie SOLOB+ Closer</h2>\
 <p class=\"note\">Un prospect saisi ici ouvre le même parcours qu'une demande de contact. Aucun client n'est inventé.</p>\
 <form class=\"form\" method=\"post\" action=\"/ventes\">\
@@ -623,7 +649,7 @@ fn detail(csrf: &str, row: &Row, role: &str, err: Option<&str>) -> String {
     } else if row.step == "finance_amount" && (role == "finance" || role == "admin") {
         let current = row.context.get("amount_minor").and_then(|v| v.as_i64());
         let shown = current
-            .map(|n| format!("<p>Montant actuel : <strong>{n}</strong> cents USD.</p>"))
+            .map(|n| format!("<p>Montant actuel : <strong>{}</strong>.</p>", crate::present::usd_cents(n)))
             .unwrap_or_default();
         let buttons = if role == "finance" {
             let modify = if current.is_some() {
@@ -644,7 +670,7 @@ fn detail(csrf: &str, row: &Row, role: &str, err: Option<&str>) -> String {
             "<form class=\"form\" method=\"post\" action=\"/ventes/{}\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
 {shown}\
-<label>Montant en cents USD<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\"></label>\
+<label>Montant (USD)<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\"></label>\
 <label>Motif, obligatoire pour un refus ou une modification<textarea name=\"reason\" maxlength=\"2000\"></textarea></label>{buttons}</form>",
             ui::esc(&row.id), ui::esc(csrf)
         );
@@ -653,12 +679,14 @@ fn detail(csrf: &str, row: &Row, role: &str, err: Option<&str>) -> String {
             form = format!(
                 "<form class=\"form\" method=\"post\" action=\"/ventes/{}\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
-<p>Montant actuel : <strong>{cents}</strong> cents USD.</p>\
-<label>Nouveau montant en cents USD<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\" required></label>\
+<p>Montant actuel : <strong>{}</strong>.</p>\
+<label>Nouveau montant (USD)<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\" required></label>\
 <label>Motif de la modification<textarea name=\"reason\" required maxlength=\"2000\"></textarea></label>\
 <button class=\"btn\" type=\"submit\" name=\"decision\" value=\"modify_amount\">Modifier le montant</button>\
 <p class=\"note\">La modification annule l'approbation du montant. La comptabilité doit le valider à nouveau. Elle reste possible jusqu'à l'enregistrement de l'envoi.</p></form>",
-                ui::esc(&row.id), ui::esc(csrf)
+                ui::esc(&row.id),
+                ui::esc(csrf),
+                ui::esc(&crate::present::usd_cents(cents))
             );
         }
     } else if row.step == "await_send" && role != "finance" {
@@ -687,13 +715,13 @@ fn detail(csrf: &str, row: &Row, role: &str, err: Option<&str>) -> String {
 <p>Étape : <strong>{}</strong>. Complétude du formulaire : {} / 100. Score de qualification : {}.</p>\
 <p>{}</p><p>Questions : {}</p><pre>{}</pre>{form}{}\
 <p><a href=\"/ventes\">Retour</a></p></div></article>",
-        ui::esc(&row.name),
-        ui::esc(&row.step),
+        ui::esc(&crate::present::display_title(&row.name, "Opportunité")),
+        ui::esc(crate::present::step_fr(&row.step)),
         row.completeness,
         row.context.get("qualification_score").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_else(|| "—".into()),
-        ui::esc(research),
-        ui::esc(&row.questions),
-        ui::esc(&row.draft),
+        ui::esc(&crate::present::public_text(research)),
+        ui::esc(&crate::present::public_text(&row.questions)),
+        ui::esc(&crate::present::public_text(&row.draft)),
         crate::screens_ui::why_from_value(&row.context)
     )
 }

@@ -8,6 +8,7 @@ use axum::{
 };
 use serde_json::json;
 use std::collections::HashMap;
+use std::time::Duration;
 
 const ROLES: &[&str] = &["admin"];
 
@@ -181,7 +182,7 @@ async fn centre(
     for (key, step, status) in recent {
         timeline.push_str(&format!(
             "<li>{} — {} — {}</li>",
-            ui::esc(&key),
+            ui::esc(&crate::present::workflow_fr(&key)),
             crate::present::step_fr(&step),
             crate::present::status_pill(&status)
         ));
@@ -200,12 +201,18 @@ async fn centre(
             let error: String = row.try_get("last_error").unwrap_or_default();
             let short: String = error.chars().take(180).collect();
             failed.push_str(&format!(
-                "<form method=\"post\" action=\"/commande\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"job_id\" value=\"{id}\"><p>Étape <code>{}</code> — {}</p><button class=\"btn\" type=\"submit\">Relancer</button></form>",
-                ui::esc(csrf), ui::esc(&step), ui::esc(&short)
+                "<form method=\"post\" action=\"/commande\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"job_id\" value=\"{id}\"><p>Étape {} — {}</p><button class=\"btn\" type=\"submit\">Relancer</button></form>",
+                ui::esc(csrf), ui::esc(crate::present::step_fr(&step)), ui::esc(&crate::present::public_text(&short))
             ));
         }
     }
     tx.commit().await?;
+    let school = service_state(&s.http, &s.cfg.school_url).await;
+    let business = service_state(&s.http, &s.cfg.business_url).await;
+    let flux = match s.cfg.flow_url.as_deref() {
+        Some(url) => service_state(&s.http, url).await,
+        None => ("Non démarré", "warn"),
+    };
     let err = err
         .map(|m| format!("<p class=\"err\" role=\"alert\">{}</p>", ui::esc(m)))
         .unwrap_or_default();
@@ -257,6 +264,9 @@ async fn centre(
 <div class=\"card\"><div class=\"card-h\"><h3>Services</h3></div>\
 <div class=\"row\"><span class=\"sp\">Passerelle</span><span class=\"pill ok\">Opérationnel</span></div>\
 <div class=\"row\"><span class=\"sp\">Base</span><span class=\"pill ok\">Opérationnel</span></div>\
+<div class=\"row\"><span class=\"sp\">School</span><span class=\"pill {school_kind}\">{school_label}</span></div>\
+<div class=\"row\"><span class=\"sp\">Business</span><span class=\"pill {business_kind}\">{business_label}</span></div>\
+<div class=\"row\"><span class=\"sp\">Flux</span><span class=\"pill {flux_kind}\">{flux_label}</span></div>\
 </div>\
 <div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Ce que l'IA a remarqué</div>\
 <p>{pending} dossier(s) attendent une personne. Aucun coût n'est enregistré.</p>\
@@ -270,8 +280,22 @@ async fn centre(
 <p>Appels d'écriture : <strong>{calls}</strong>. Durée cumulée enregistrée : <strong>{duration}</strong> ms.</p>\
 <p>Aucun coût n'est enregistré. Aucun prix n'est affiché.</p>\
 <p class=\"note\">Cette page ne montre pas le contenu des dossiers. Aucun message retenu n'est envoyé.</p>\
-<p><a href=\"/flux\">Boîte d'approbation</a></p></div></article>"
+<p><a href=\"/flux\">Boîte d'approbation</a></p></div></article>",
+        school_label = school.0,
+        school_kind = school.1,
+        business_label = business.0,
+        business_kind = business.1,
+        flux_label = flux.0,
+        flux_kind = flux.1,
     ))
+}
+
+async fn service_state(http: &reqwest::Client, base: &str) -> (&'static str, &'static str) {
+    let url = format!("{}/health", base.trim_end_matches('/'));
+    match http.get(url).timeout(Duration::from_millis(400)).send().await {
+        Ok(res) if res.status().is_success() => ("Opérationnel", "ok"),
+        _ => ("Indisponible", "bad"),
+    }
 }
 
 fn render(

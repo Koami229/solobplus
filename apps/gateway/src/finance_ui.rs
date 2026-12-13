@@ -383,13 +383,16 @@ async fn instance_for(s: &AppState, id: &str) -> Result<Option<String>, AppError
 }
 
 fn doc_cents(row: &DocRow) -> i64 {
+    if let Some(total) = crate::present::ctx_i64(&row.extracted, "total_minor") {
+        return total;
+    }
     row.extracted
         .get("lines")
         .and_then(|v| v.as_array())
         .map(|lines| {
             lines
                 .iter()
-                .filter_map(|line| line.as_array()?.get(1)?.as_i64())
+                .filter_map(|line| line.as_array().and_then(|pair| pair.get(1)).and_then(crate::present::value_i64))
                 .sum()
         })
         .unwrap_or(0)
@@ -412,7 +415,7 @@ fn finance_side(row: &DocRow) -> String {
                 continue;
             };
             let name = pair.first().and_then(|v| v.as_str()).unwrap_or("");
-            let cents = pair.get(1).and_then(|v| v.as_i64()).unwrap_or(0);
+            let cents = pair.get(1).and_then(crate::present::value_i64).unwrap_or(0);
             lines.push_str(&format!(
                 "<div class=\"row\"><span class=\"muted\">{}</span><span class=\"sp\"></span><b class=\"num\">{}</b></div>",
                 ui::esc(&crate::present::clean(name)),
@@ -514,16 +517,15 @@ fn list_main(
         ),
         crate::present::kpi("Documents ouverts", &open_n.to_string(), "en attente"),
         crate::present::kpi("Écarts signalés", &gaps.to_string(), "à examiner"),
-        crate::present::kpi("Délai", "—", "non mesuré")
+        crate::present::kpi("Délai de relance", "à définir", "par l'administration")
     );
     let mut lots = String::new();
     for (id, status, amount) in batches {
         lots.push_str(&format!(
-            "<li><a href=\"/finance/{}\">Lot {}</a> — {} — {} centimes</li>",
+            "<li><a href=\"/finance/{}\">Lot</a> — {} — {}</li>",
             ui::esc(id),
-            ui::esc(id),
-            ui::esc(status),
-            amount,
+            crate::present::status_pill(status),
+            ui::esc(&crate::present::usd_cents(*amount)),
         ));
     }
     if lots.is_empty() {
@@ -534,7 +536,8 @@ fn list_main(
         .unwrap_or_default();
     format!(
         "<article class=\"sheet\"><div class=\"wrap\"><div class=\"ph\"><div><h1>Validation des montants</h1><div class=\"sub\">Comptabilité et Finance valide chaque montant en USD. Le paiement reste simulé.</div></div></div>\
-<p>Paiement simulé uniquement. Aucune passerelle n'est branchée. Les clés finance.variance.tolerance_pct, finance.reminder.days, finance.payment.provider, finance.mobile_money et finance.extraction.model restent vides tant qu'elles ne sont pas configurées.</p>\
+<p>Paiement simulé uniquement. Aucune passerelle n'est branchée.</p>\
+<p>{}</p><p>{}</p><p>{}</p><p>{}</p><p>{}</p>\
 {alert}\
 {kpis}\
 <div class=\"grid g-split\"><div class=\"card\">{list}</div><div class=\"col\">{detail}</div></div>\
@@ -553,6 +556,11 @@ fn list_main(
 <label>Identifiants<textarea name=\"compensation_ids\"></textarea></label>\
 <button>Ouvrir le lot</button></form>\
 <h2>Lots</h2><ul>{lots}</ul></div></article>",
+        ui::esc(&crate::present::setting_line("Écart toléré", None)),
+        ui::esc(&crate::present::setting_line("Délai de relance", None)),
+        ui::esc(&crate::present::setting_line("Prestataire de paiement", None)),
+        ui::esc(&crate::present::setting_line("Paiement mobile", None)),
+        ui::esc(&crate::present::setting_line("Lecture automatique", None)),
         ui::esc(csrf),
         ui::esc(csrf),
     )
@@ -583,24 +591,23 @@ async fn detail_html(
         let note = ctx["extraction_note"]
             .as_str()
             .unwrap_or("Lecture pas encore enregistrée.");
-        let amount = ctx["extracted_amount_minor"].as_i64();
+        let amount = crate::present::ctx_i64(&ctx, "extracted_amount_minor");
         let amount_txt = match amount {
-            Some(n) => n.to_string(),
+            Some(n) => crate::present::usd_cents(n),
             None => "absent du document".into(),
         };
         return Ok(Some(format!(
-            "<article class=\"sheet\"><div class=\"wrap\"><h1>{}</h1>\
+            "<article class=\"sheet\"><div class=\"wrap\"><h1>Document financier</h1>\
 <p>{} — {} — {}</p>{alert}\
 <h2>Lecture</h2><pre>{}</pre>\
-<p>Montant lu en centimes : {}</p>\
+<p>Montant lu : {}</p>\
 <p>Rapprochement : {}</p>\
 <h2>Anomalies</h2>{}{}<h2>Texte reçu</h2><pre>{}</pre>\
 {forms}<p><a href=\"/finance\">Retour</a></p></div></article>",
-            ui::esc(&doc_id),
-            ui::esc(&kind),
-            ui::esc(&status),
-            ui::esc(&step),
-            ui::esc(note),
+            crate::present::status_pill(&kind),
+            crate::present::status_pill(&status),
+            ui::esc(crate::present::step_fr(&step)),
+            ui::esc(&crate::present::public_text(note)),
             ui::esc(&amount_txt),
             ui::esc(
                 ctx["match_status"]
@@ -609,7 +616,7 @@ async fn detail_html(
             ),
             anomalies,
             crate::screens_ui::why_from_value(&ctx),
-            ui::esc(&source),
+            ui::esc(&crate::present::public_text(&source)),
         )));
     }
     let batch = sqlx::query_as::<_, (String, String, i64, Option<String>)>(

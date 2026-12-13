@@ -911,7 +911,6 @@ fn home_main() -> String {
     let arrow = crate::shell::ic("arrow");
     let file = crate::shell::ic("file");
     let shield = crate::shell::ic("shield");
-    let users = crate::shell::ic("users");
     let brief = crate::shell::ic("brief");
     let star = crate::shell::ic("star");
     let cap = crate::shell::ic("cap");
@@ -923,11 +922,11 @@ fn home_main() -> String {
 <div class=\"cta\"><a class=\"btn primary lg\" href=\"/contact\">Décrire mon besoin {arrow}</a><a class=\"btn lg\" href=\"/staffing/candidater\">Devenir talent</a></div>\
 <div class=\"proof\"><div><b>3 espaces</b><span>Business · Talent · School</span></div><div><b>11 profils</b><span>chacun son accueil</span></div><div><b>100 % tracé</b><span>audit de chaque décision</span></div></div>\
 </div>\
-<div class=\"hero-card\"><div class=\"hc-h\"><span class=\"dot\"></span><span class=\"dot\"></span><span class=\"dot\"></span><span>Boîte d'approbation</span><span class=\"pill\">Exemple</span></div>\
-<div class=\"line\">{file}<span>Remise de 12 % · DV-0142</span><span class=\"pill warn\">À valider</span><b class=\"num\">$ 8 400</b></div>\
+<div class=\"hero-card\"><div class=\"hc-h\"><span class=\"dot\"></span><span class=\"dot\"></span><span class=\"dot\"></span><span>Lot de paiements</span><span class=\"pill\">Exemple</span></div>\
 <div class=\"line\">{shield}<span>Lot talents — semaine 50</span><span class=\"pill warn\">À traiter</span><b class=\"num\">$ 12 650</b></div>\
-<div class=\"line\">{users}<span>Embauche — Talent Démo 12</span><span class=\"pill ok\">Faible</span><b class=\"num\">—</b></div>\
-<p class=\"muted\">Exemple illustratif. Les montants sont fictifs. Une étape d'argent attend Comptabilité et Finance.</p>\
+<div class=\"line\">{file}<span>24 paiements · 1 écart</span><span class=\"pill ok\">Faible</span></div>\
+<p class=\"muted\">Exemple illustratif. Les montants sont fictifs.</p>\
+<div class=\"hc-act\"><a class=\"btn primary sm\" href=\"/login\">Approuver</a><a class=\"btn sm\" href=\"/login\">Détails</a></div>\
 </div></section>\
 <div class=\"spaces\">\
 <a class=\"space\" href=\"/core\"><div class=\"ic\">{brief}</div><h3>Business</h3><p>Décrire un besoin, suivre devis, équipes et livraisons.</p></a>\

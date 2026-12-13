@@ -501,7 +501,7 @@ pub async fn inbox_decision(
                 &detail_main(
                     &issued.token,
                     &row,
-                    Some("Indiquez le nouveau montant en cents USD."),
+                    Some("Indiquez le nouveau montant."),
                     u.role.as_str(),
                 ),
                 None,
@@ -968,11 +968,18 @@ struct FlowRow {
 }
 
 fn score_text(row: &FlowRow) -> String {
-    row.context
-        .get("score_percent")
-        .and_then(|v| v.as_f64())
-        .map(|n| format!("{n:.2} %"))
-        .unwrap_or_else(|| "—".into())
+    if let Some(n) = crate::present::ctx_i64(&row.context, "score_percent") {
+        return format!("{n} %");
+    }
+    for token in row.message.split_whitespace() {
+        let bare = token.trim_end_matches(['%', '.', ',']);
+        if let Ok(n) = bare.parse::<i64>() {
+            if (1..=100).contains(&n) && row.message.contains('%') {
+                return format!("{n} %");
+            }
+        }
+    }
+    "non noté".into()
 }
 
 fn summary(row: &FlowRow) -> String {
@@ -995,11 +1002,13 @@ fn summary(row: &FlowRow) -> String {
                 "En attente d'une revue. La langue n'est pas vérifiée : une approbation ne peut pas créer d'affectation.".into()
             }
         }
-        "finance_amount" => "En attente de la comptabilité. Le montant en cents USD est saisi par une personne, puis approuvé par le rôle Comptabilité et Finance. Aucun seuil de montant n'est appliqué. Après approbation, seule la comptabilité peut modifier le montant, avec un motif.".into(),
+        "finance_amount" => "En attente de la comptabilité. Une personne saisit le montant, puis le rôle Comptabilité et Finance l'approuve. Aucun seuil de montant n'est appliqué. Après approbation, seule la comptabilité peut modifier le montant, avec un motif.".into(),
         "assign_mission" => "L'affectation à la mission est en cours.".into(),
         "done" => {
-            let cents = ctx.get("amount_minor").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_else(|| "—".into());
-            format!("Approuvée. Mission interne affectée. Montant approuvé par la comptabilité : {cents} cents USD. Aucun virement n'est lancé. La comptabilité peut encore modifier ce montant tant que le paiement est en attente.")
+            let cents = crate::present::ctx_i64(ctx, "amount_minor")
+                .map(crate::present::usd_cents)
+                .unwrap_or_else(|| "non saisi".into());
+            format!("Approuvée. Mission interne affectée. Montant approuvé par la comptabilité : {cents}. Aucun virement n'est lancé. La comptabilité peut encore modifier ce montant tant que le paiement est en attente.")
         }
         "rejected" => {
             let reason = ctx.get("decision_reason").and_then(|v| v.as_str()).unwrap_or("");
@@ -1214,21 +1223,41 @@ fn inbox_main(csrf: &str, rows: &[FlowRow], err: Option<&str>, role: &str) -> St
         .map(|m| format!("<p class=\"err\">{}</p>", ui::esc(m)))
         .unwrap_or_default();
     let pending = rows.iter().filter(|r| r.status == "waiting_human").count();
-    let mut cards = String::new();
+    let mut table = String::from("<table class=\"tbl\"><thead><tr><th>Candidat</th><th>Mission</th><th>Score</th><th>Montant</th><th>Statut</th></tr></thead><tbody>");
     if rows.is_empty() {
-        cards.push_str("<p>Aucune candidature dans le flux.</p>");
+        table.push_str("<tr><td colspan=\"5\">Aucune candidature dans le flux.</td></tr>");
     }
+    let mut amount_sum = 0i64;
     for row in rows {
-        cards.push_str(&card(csrf, row, role));
+        let who = crate::present::display_title(
+            row.context.get("name").and_then(|v| v.as_str()).unwrap_or(&row.name),
+            "Candidat",
+        );
+        let mission = crate::present::display_title(
+            row.context.get("mission").and_then(|v| v.as_str()).unwrap_or(""),
+            "Mission linguistique",
+        );
+        let score = score_text(row);
+        if let Some(n) = crate::present::ctx_i64(&row.context, "amount_minor") {
+            amount_sum += n;
+        }
+        let money = crate::present::ctx_i64(&row.context, "amount_minor")
+            .map(crate::present::usd_cents)
+            .unwrap_or_else(|| "non saisi".into());
+        table.push_str(&format!(
+            "<tr><td><a href=\"/staffing/approbations/{}\"><b>{}</b></a></td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
+            ui::esc(&row.id),
+            ui::esc(&who),
+            ui::esc(&mission),
+            ui::esc(&score),
+            ui::esc(&money),
+            crate::present::status_pill(&row.status)
+        ));
     }
+    table.push_str("</tbody></table>");
     let mut short = String::new();
     for row in rows.iter().take(6) {
-        let score = row
-            .context
-            .get("score_percent")
-            .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|n| n as i64)))
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "—".into());
+        let score = score_text(row);
         let who = crate::present::display_title(
             row.context
                 .get("name")
@@ -1237,7 +1266,7 @@ fn inbox_main(csrf: &str, rows: &[FlowRow], err: Option<&str>, role: &str) -> St
             "Candidat",
         );
         short.push_str(&format!(
-            "<div class=\"row\"><span class=\"avatar\">{}</span><span>{}</span><span class=\"sp\"></span><b class=\"num\">{} %</b></div>",
+            "<div class=\"row\"><span class=\"avatar\">{}</span><span>{}</span><span class=\"sp\"></span><b class=\"num\">{}</b></div>",
             ui::esc(&crate::present::clean(&who).chars().take(2).collect::<String>()),
             ui::esc(&who),
             ui::esc(&score)
@@ -1255,51 +1284,18 @@ fn inbox_main(csrf: &str, rows: &[FlowRow], err: Option<&str>, role: &str) -> St
             &rows.iter().take(6).count().to_string(),
             "scores connus"
         ),
-        crate::present::kpi("Montants", "USD", "validés par la comptabilité")
+        crate::present::kpi("Montants", &crate::present::usd_cents(amount_sum), "proposés dans la file")
     );
+    let _ = (csrf, role);
     format!(
         "<article class=\"sheet\"><div class=\"wrap\" id=\"flow-inbox\"><p class=\"eyebrow\">Staffing</p>\
 <h1>File d'approbation</h1>{err}\
 <p>En attente : <strong id=\"flow-inbox-count\">{pending}</strong>.</p>\
-<p class=\"lede\">Une affectation n'est créée que si la langue a été vérifiée, qu'une personne approuve la candidature, puis que le rôle Comptabilité et Finance approuve le montant en cents USD. Aucun seuil de montant n'est appliqué.</p>\
+<p class=\"lede\">Une affectation n'est créée que si la langue a été vérifiée, qu'une personne approuve la candidature, puis que la comptabilité valide le montant. Aucun seuil de montant n'est appliqué. La décision se prend dans le dossier.</p>\
 {kpis}\
-<p><a href=\"/flux\">Boîte commune : Ventes, Finance, Support, Achats</a></p>\
-<div class=\"grid g-split\"><div class=\"card\"><h3>Candidatures</h3>{cards}</div>\
-<div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Présélection de l'IA</div><div class=\"col\">{short}</div></div></div></div></article>"
-    )
-}
-
-fn card(csrf: &str, row: &FlowRow, role: &str) -> String {
-    let verified = if row
-        .context
-        .get("language_verified")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-    {
-        "oui"
-    } else {
-        "non"
-    };
-    let code = row
-        .context
-        .get("language_code")
-        .and_then(|v| v.as_str())
-        .unwrap_or("—");
-    let score = score_text(row);
-    let form = action_form(csrf, row, role);
-    format!(
-        "<section class=\"sheet\" data-flow-card data-state=\"{}\">\
-<h2><a href=\"/staffing/approbations/{}\">{}</a></h2>\
-<p>{}</p><p>Langue : <strong>{}</strong>. Vérifiée : <strong>{}</strong>. Note : {}.</p>\
-<p>Compétences indiquées : {}</p>{form}</section>",
-        ui::esc(&row.status),
-        ui::esc(&row.id),
-        ui::esc(&crate::present::display_title(&row.name, "Candidature")),
-        ui::esc(&summary(row)),
-        ui::esc(code),
-        verified,
-        ui::esc(&score),
-        ui::esc(&row.skills)
+<p><a href=\"/flux\">Boîte commune</a></p>\
+<div class=\"card\"><h3>Candidatures</h3>{table}</div>\
+<div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Présélection de l'IA</div><div class=\"col\">{short}</div></div></div></article>"
     )
 }
 
@@ -1336,7 +1332,7 @@ fn action_form(csrf: &str, row: &FlowRow, role: &str) -> String {
 
 fn finance_form(csrf: &str, id: &str, can_approve: bool, current: Option<i64>) -> String {
     let shown = current
-        .map(|n| format!("<p>Montant actuel : <strong>{n}</strong> cents USD.</p>"))
+        .map(|n| format!("<p>Montant actuel : <strong>{}</strong>.</p>", crate::present::usd_cents(n)))
         .unwrap_or_default();
     let buttons = if can_approve {
         let modify = if current.is_some() {
@@ -1363,7 +1359,7 @@ fn finance_form(csrf: &str, id: &str, can_approve: bool, current: Option<i64>) -
 <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
 <input type=\"hidden\" name=\"idempotency_key\" value=\"{}\">\
 {shown}\
-<label>Montant en cents USD, saisi par une personne<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\"></label>\
+<label>Montant (USD)<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\"></label>\
 <label>{reason_label}<textarea name=\"reason\" maxlength=\"2000\"></textarea></label>\
 {buttons}\
 <p data-flow-result></p></form>",
@@ -1378,15 +1374,16 @@ fn modify_amount_form(csrf: &str, id: &str, cents: i64) -> String {
         "<form class=\"form\" method=\"post\" action=\"/staffing/approbations/{}/decision\" data-flow>\
 <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
 <input type=\"hidden\" name=\"idempotency_key\" value=\"{}\">\
-<p>Montant actuel : <strong>{cents}</strong> cents USD.</p>\
-<label>Nouveau montant en cents USD<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\" required></label>\
+<p>Montant actuel : <strong>{}</strong>.</p>\
+<label>Nouveau montant (USD)<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\" required></label>\
 <label>Motif de la modification<textarea name=\"reason\" required maxlength=\"2000\"></textarea></label>\
 <button class=\"btn\" type=\"submit\" name=\"decision\" value=\"modify_amount\">Modifier le montant</button>\
 <p class=\"note\">La modification annule l'approbation du montant. La comptabilité doit le valider à nouveau. Le paiement lié, s'il est encore en attente, est mis à jour.</p>\
 <p data-flow-result></p></form>",
         ui::esc(id),
         ui::esc(csrf),
-        ui::esc(&crypto::random_hex(16))
+        ui::esc(&crypto::random_hex(16)),
+        ui::esc(&crate::present::usd_cents(cents))
     )
 }
 
@@ -1462,13 +1459,17 @@ fn detail_main(csrf: &str, row: &FlowRow, err: Option<&str>, role: &str) -> Stri
     format!(
         "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Staffing</p>\
 <h1>{}</h1>{err}<p id=\"flow-live\">{}</p>\
-<p>Courriel : {}</p><p>Langues indiquées : {}</p><p>Message : {}</p>\
+<p>Courriel : {}</p><p>Langues indiquées : {}</p><p>Compétences : {}</p><p>Message : {}</p>\
 {form}{}<p><a href=\"/staffing/approbations\">Retour à la file</a></p></div></article>",
-        ui::esc(&row.name),
+        ui::esc(&crate::present::display_title(
+            row.context.get("name").and_then(|v| v.as_str()).unwrap_or(&row.name),
+            "Candidature",
+        )),
         ui::esc(&summary(row)),
-        ui::esc(&row.email),
-        ui::esc(&row.languages),
-        ui::esc(&row.message),
+        ui::esc(&crate::present::public_text(&row.email)),
+        ui::esc(&crate::present::public_text(&row.languages)),
+        ui::esc(&crate::present::public_text(&row.skills)),
+        ui::esc(&crate::present::public_text(&row.message)),
         crate::screens_ui::why_from_value(&row.context)
     )
 }

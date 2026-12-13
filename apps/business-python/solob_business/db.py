@@ -15,7 +15,7 @@ from .ids import new_id
 # Set by the HTTP layer for the duration of a request. Operators, reviewers and
 # contributors are platform staff. An organisation client is limited to its organisation.
 ACTOR: ContextVar[Actor | None] = ContextVar("business_actor", default=None)
-PLATFORM = {"operator", "admin", "reviewer", "contributor"}
+PLATFORM = {"operator", "admin", "reviewer", "contributor", "project_lead"}
 
 
 def _jsonable(value):

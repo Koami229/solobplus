@@ -25,14 +25,14 @@ const SUPPORT: Desk = Desk {
     title: "Support — SOLOB",
     table: "support_tickets",
     start: "/v1/support/tickets",
-    blurb: "Ticket lu dans le texte collé. Aucun message n'est envoyé. support.sla.hours et support.reply.transport restent vides tant qu'ils ne sont pas configurés.",
+    blurb: "Ticket lu dans le texte collé. Aucun message n'est envoyé.",
 };
 const PURCHASE: Desk = Desk {
     key: "achats",
     title: "Achats — SOLOB",
     table: "purchase_requests",
     start: "/v1/purchasing/requests",
-    blurb: "Demande lue dans le texte collé. Aucun fournisseur, prix ou client n'est ajouté. Aucun message n'est envoyé. purchasing.reminder.days et purchasing.budget.default_usd restent vides.",
+    blurb: "Demande lue dans le texte collé. Aucun fournisseur, prix ou client n'est ajouté. Aucun message n'est envoyé.",
 };
 
 pub async fn support_get(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
@@ -428,8 +428,25 @@ fn list_main(
         crate::present::kpi("Ouverts", &open_n.to_string(), "dans cette file"),
         crate::present::kpi("Dossiers", &rows.len().to_string(), "au total"),
         crate::present::kpi("Bons", &orders.len().to_string(), "achats"),
-        crate::present::kpi("Réponse", "—", "aucun envoi automatique")
+        crate::present::kpi(
+            if desk.key == "support" { "Délai de réponse" } else { "Délai de relance" },
+            "à définir",
+            "par l'administration"
+        )
     );
+    let settings = if desk.key == "support" {
+        format!(
+            "<p>{}</p><p>{}</p>",
+            ui::esc(&crate::present::setting_line("Délai de réponse", None)),
+            ui::esc(&crate::present::setting_line("Canal de réponse", None))
+        )
+    } else {
+        format!(
+            "<p>{}</p><p>{}</p>",
+            ui::esc(&crate::present::setting_line("Délai de relance", None)),
+            ui::esc(&crate::present::setting_line("Budget par défaut", None))
+        )
+    };
     let alert = notice
         .map(|m| format!("<p class=\"alert\">{}</p>", ui::esc(m)))
         .unwrap_or_default();
@@ -447,6 +464,7 @@ fn list_main(
     format!(
         "<article class=\"sheet\"><div class=\"wrap\"><h1>{}</h1><p>{}</p>{alert}\
 {kpis}\
+{settings}\
 <div class=\"grid g2\"><div class=\"card\"><h3>File</h3>{tickets}</div><div class=\"card\"><h3>Bons de commande</h3>{pos}</div></div>\
 {form}</div></article>",
         if desk.key == "support" {
@@ -490,7 +508,7 @@ async fn detail(
     Ok(Some(format!(
         "<article class=\"sheet\"><div class=\"wrap\"><h1>{}</h1><p>{} — {}</p>{alert}\
 <pre>{}</pre><pre>{}</pre><h2>Texte reçu</h2><pre>{}</pre>{}{}<p><a href=\"/{}\">Retour</a></p></div></article>",
-        ui::esc(&doc_id), ui::esc(&status), ui::esc(&step), ui::esc(note), ui::esc(draft), ui::esc(&source),
+        ui::esc(&crate::present::display_title(&crate::present::human_ref(&source), "Dossier")), crate::present::status_pill(&status), ui::esc(crate::present::step_fr(&step)), ui::esc(&crate::present::public_text(note)), ui::esc(&crate::present::public_text(draft)), ui::esc(&crate::present::public_text(&source)),
         crate::screens_ui::why_from_value(&ctx),
         forms(csrf, desk, &doc_id, &step, role), desk.key,
     )))
@@ -523,7 +541,7 @@ fn forms(csrf: &str, desk: Desk, id: &str, step: &str, role: &str) -> String {
         out.push_str(&format!(
             "<form class=\"form\" method=\"post\" action=\"/{}/{id}\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
-<label>Centimes<input name=\"amount_cents\" inputmode=\"numeric\"></label>\
+<label>Montant (USD)<input name=\"amount_cents\" inputmode=\"numeric\"></label>\
 <button name=\"decision\" value=\"save_amount\">Enregistrer le montant</button></form>",
             desk.key,
             id = ui::esc(id),

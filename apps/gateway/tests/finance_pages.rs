@@ -112,8 +112,9 @@ async fn finance_page_states_simulated_payment_and_empty_settings() {
     .await;
     assert_eq!(st, StatusCode::OK, "{page}");
     assert!(page.contains("Paiement simulé"));
-    assert!(page.contains("finance.reminder.days"));
-    assert!(page.contains("finance.variance.tolerance_pct"));
+    assert!(page.contains("Délai de relance"));
+    assert!(page.contains("Écart toléré"));
+    assert!(page.contains("à définir par l"));
     assert!(page.contains("Aucune passerelle"));
     assert!(!page.contains("<script"));
     assert!(csp.unwrap().contains("script-src 'self'"));
