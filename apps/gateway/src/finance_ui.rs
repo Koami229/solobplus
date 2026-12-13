@@ -330,22 +330,24 @@ struct DocRow {
     kind: String,
     status: String,
     step: String,
+    label: String,
 }
 
 async fn load_documents(s: &AppState) -> Result<Vec<DocRow>, AppError> {
-    let rows = sqlx::query_as::<_, (String, String, String, Option<String>)>(
-        "SELECT d.id, d.kind, d.status, r.current_step FROM finance_documents d \
+    let rows = sqlx::query_as::<_, (String, String, String, Option<String>, String)>(
+        "SELECT d.id, d.kind, d.status, r.current_step, left(d.source_text, 90) FROM finance_documents d \
          LEFT JOIN workflow_runs r ON r.id = d.instance_id ORDER BY d.created_at DESC LIMIT 100",
     )
     .fetch_all(&s.pool)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, kind, status, step)| DocRow {
+        .map(|(id, kind, status, step, label)| DocRow {
             id,
             kind,
             status,
             step: step.unwrap_or_else(|| "en attente du moteur".into()),
+            label,
         })
         .collect())
 }
@@ -393,7 +395,7 @@ fn list_main(
         list.push_str(&format!(
             "<li><a href=\"/finance/{}\">{}</a> — {} — {} — {}</li>",
             ui::esc(&row.id),
-            ui::esc(&row.id),
+            ui::esc(&row.label),
             ui::esc(&row.kind),
             ui::esc(&row.status),
             ui::esc(&row.step),
@@ -422,6 +424,9 @@ fn list_main(
         "<article class=\"sheet\"><div class=\"wrap\"><div class=\"ph\"><div><h1>Validation des montants</h1><div class=\"sub\">Comptabilité et Finance valide chaque montant en USD. Le paiement reste simulé.</div></div></div>\
 <p>Paiement simulé uniquement. Aucune passerelle n'est branchée. Les clés finance.variance.tolerance_pct, finance.reminder.days, finance.payment.provider, finance.mobile_money et finance.extraction.model restent vides tant qu'elles ne sont pas configurées.</p>\
 {alert}\
+<div class=\"grid g-fin fill-sm\"><div class=\"card\"><h3>Éléments à valider</h3><ul>{list}</ul></div>\
+<div class=\"card\"><h3>Valider le montant</h3><p>Ouvrez un élément. Comptabilité et Finance valide le montant en USD. Le paiement reste simulé.</p>\
+<p class=\"empty\">Aucun montant n'est proposé tant qu'un document n'est pas ouvert.</p></div></div>\
 <h2>Déposer un document</h2>\
 <form class=\"form\" method=\"post\" action=\"/finance\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"form\" value=\"document\">\
@@ -429,7 +434,7 @@ fn list_main(
 <label>Nom de fichier (facultatif)<input name=\"filename\" maxlength=\"200\"></label>\
 <label>Texte du document<textarea name=\"source_text\" required maxlength=\"20000\"></textarea></label>\
 <button>Enregistrer</button></form>\
-<h2>Documents</h2><ul>{list}</ul>\
+<h2>Documents</h2>\
 <h2>Lot de rémunération</h2>\
 <p>Indiquez des rémunérations déjà enregistrées, en dollars, approuvées. Le total est leur somme. Deux personnes de la comptabilité, autres que le demandeur, valident. Le virement reste simulé.</p>\
 <form class=\"form\" method=\"post\" action=\"/finance\">\

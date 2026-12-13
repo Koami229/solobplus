@@ -275,7 +275,7 @@ fn brand(night: bool) -> String {
         "/static/logo-light.svg"
     };
     format!(
-        "<a class=\"brandlock\" href=\"/\"><img class=\"mark\" src=\"{src}\" alt=\"SOLOB+\" width=\"34\" height=\"26\"><span class=\"wm\">SOLOB<b>+</b></span></a>"
+        "<a class=\"brandlock\" href=\"/\"><img class=\"mark\" src=\"{src}\" alt=\"δθρ SOLOB+\" width=\"72\" height=\"44\"><span class=\"wm\">SOLOB<b>+</b></span></a>"
     )
 }
 

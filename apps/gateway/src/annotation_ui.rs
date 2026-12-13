@@ -8,7 +8,7 @@
 //! Les preuves de droits et de consentement ne sont visibles que de l'équipe (RLS, migration 011) ;
 //! les annotatrices voient titre, langue et licence via la vue annotation_sources_catalog.
 use crate::launch_ui::{
-    check_post, dbe, err_page, flash, hidden, html, page, rls_tx, session, STAFF, TALENT_ROLES,
+    check_post, dbe, err_page, flash, framed, hidden, html, rls_tx, session, STAFF, TALENT_ROLES,
 };
 use crate::{app::AppState, audit, crypto, error::AppError, http as h, rate_limit, ui::esc};
 use axum::{
@@ -292,7 +292,7 @@ c.title, c.language, c.license FROM annotation_tasks t JOIN annotation_sources_c
         }
     }
     out += "<p><a href=\"/talent\">Mon parcours talent</a> · <a href=\"/business\">Retour à Business</a></p>";
-    Ok(page(AT, &out))
+    Ok(framed(s, u, tok, AT, &out))
 }
 
 pub async fn ui_annotation_action(

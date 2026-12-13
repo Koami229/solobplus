@@ -212,7 +212,7 @@ fn render_account(
         "<input type=\"hidden\" name=\"csrf\" value=\"{}\">",
         esc(&crypto::derive_csrf_token(&s.cfg.session_secret, tok))
     );
-    crate::ui::page("Mes données", &format!("<div class=\"card\"><h1>Mes données et consentements</h1><p>{} ({})</p></div>{}\
+    crate::ui::app_page(u, &crypto::derive_csrf_token(&s.cfg.session_secret, tok), "Mes données", &format!("<div class=\"card\"><h1>Mes données et consentements</h1><p>{} ({})</p></div>{}\
 <div class=\"card\"><h2>Confidentialité</h2><form method=\"post\" action=\"/account/update_privacy\">{hidden}\
 <label>Durée de conservation (jours, 30–3650)<input name=\"privacyRetentionDays\" type=\"number\" min=\"30\" max=\"3650\" value=\"365\"></label>\
 <label><input type=\"checkbox\" name=\"marketingConsent\" value=\"true\"> Communications marketing</label>\

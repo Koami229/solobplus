@@ -176,5 +176,15 @@ WHERE c.status = 'approved' AND i.status = 'validated' AND c.license = 'CC-BY-4.
   AND (SELECT COUNT(DISTINCT r.reviewer_id) FROM ai_reviews r WHERE r.item_id = i.item_id AND r.decision = 'accept'
                                                               AND r.reviewer_id <> c.contributor_id) >= 2;
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON contribution_consent_texts, contributions, contribution_consents, reputation_events, contribution_reports, ai_answer_feedback TO solob_app, solob_worker;
-GRANT SELECT ON contribution_consent_texts, contributions, contribution_consents, reputation_events, contribution_reports, ai_answer_feedback TO solob_readonly;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_app') THEN
+    EXECUTE 'GRANT ALL ON TABLE contribution_consent_texts, contributions, contribution_consents, reputation_events, contribution_reports, ai_answer_feedback TO solob_app';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_worker') THEN
+    EXECUTE 'GRANT ALL ON TABLE contribution_consent_texts, contributions, contribution_consents, reputation_events, contribution_reports, ai_answer_feedback TO solob_worker';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_readonly') THEN
+    EXECUTE 'GRANT SELECT ON TABLE contribution_consent_texts, contributions, contribution_consents, reputation_events, contribution_reports, ai_answer_feedback TO solob_readonly';
+  END IF;
+END $$;

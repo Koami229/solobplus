@@ -315,3 +315,21 @@ td{padding:11px 12px;border-bottom:1px solid var(--line);font-size:13px}
 @media (prefers-reduced-motion: reduce){
   #contenu.enter>*{animation:none}
 }
+.brand img.mark{height:44px;width:auto}
+.brandlock{gap:10px}
+.login .l .muted,.login .l .faint{color:#D7DEF5}
+html.intro-lock,html.intro-lock body{overflow:hidden}
+.page{min-height:calc(100vh - 56px)}
+.cols3.fill{min-height:560px}
+.fill{min-height:520px}
+.fill-sm{min-height:320px}
+.card.fill{min-height:520px}
+.g-cmd{grid-template-columns:1.4fr .9fr .9fr}
+.g-fin{grid-template-columns:1.4fr .8fr}
+.bars.tall{height:150px}
+.bars i.h0{height:8%}.bars i.h1{height:22%}.bars i.h2{height:40%}.bars i.h3{height:60%}.bars i.h4{height:80%}.bars i.h5{height:100%}
+.rule{display:flex;gap:8px;align-items:flex-start;padding:6px 0;border-bottom:1px solid var(--line)}
+.rule .k.ok{color:var(--ok)}.rule .k.w{color:var(--warn,#E0A526)}
+.lst .li{display:block;padding:12px 14px;border-bottom:1px solid var(--line);color:inherit;text-decoration:none}
+.lst .li.sel{background:color-mix(in srgb,var(--ac) 12%,transparent)}
+.kan .c{min-height:220px}

@@ -188,7 +188,8 @@ async fn render(s: &AppState, hm: &HeaderMap, flash: Option<String>) -> Result<S
         }
         out += "</table></div>";
     }
-    Ok(crate::ui::page(TITLE, &format!("<div class=\"card\"><h1>{TITLE}</h1><p>Connecté : {} ({}). Chaque contribution est relue par deux validateurs indépendants avant toute utilisation par SOLOB AI.</p><p><a href=\"/review\">File de relecture (validateurs)</a></p></div>{out}",
+    let csrf = crypto::derive_csrf_token(&s.cfg.session_secret, &tok);
+    Ok(crate::ui::app_page(&u, &csrf, TITLE, &format!("<div class=\"card\"><h1>{TITLE}</h1><p>Connecté : {} ({}). Chaque contribution est relue par deux validateurs indépendants avant toute utilisation par SOLOB AI.</p><p><a href=\"/review\">File de relecture (validateurs)</a></p></div>{out}",
         esc(&u.full_name), esc(&u.role))))
 }
 

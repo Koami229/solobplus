@@ -370,7 +370,8 @@ fn list_main(
 <form class=\"form\" method=\"post\" action=\"/{}\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
 <label>Texte<textarea name=\"source_text\" required maxlength=\"20000\"></textarea></label>\
-<button>Enregistrer</button></form><ul>{list}</ul></div></article>",
+<button>Enregistrer</button></form>\
+<div class=\"card fill-sm\"><h3>File</h3><ul>{list}</ul></div></div></article>",
         if desk.key == "support" {
             "Support"
         } else {

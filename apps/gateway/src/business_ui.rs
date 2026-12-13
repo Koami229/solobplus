@@ -240,12 +240,91 @@ pub async fn render(
 
 pub async fn ui_business(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
     match session(&s, &hm).await {
-        Ok((u, tok)) => Ok(html(200, render(&s, &u, &tok, None, None).await?)),
+        Ok((u, tok)) => match render(&s, &u, &tok, None, None).await {
+            Ok(body) => Ok(html(200, body)),
+            Err(_) => Ok(html(200, offline_page(&s, &u, &tok).await)),
+        },
         Err(e) => Ok(html(
             e.status,
             crate::ui::pillar("SOLOB Business", None, Some(e.message)),
         )),
     }
+}
+
+async fn offline_page(s: &AppState, u: &rbac::AuthUser, tok: &str) -> String {
+    let staff = matches!(
+        u.role.as_str(),
+        "admin" | "operator" | "project_lead" | "commercial" | "recruiter"
+    );
+    let projects: Vec<(String, String, String)> = if staff {
+        match crate::db::staff_tx(&s.pool).await {
+            Ok(mut tx) => {
+                let rows = sqlx::query_as(
+                    "SELECT id, title, status FROM business_projects ORDER BY created_at DESC LIMIT 12",
+                )
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap_or_default();
+                let _ = tx.commit().await;
+                rows
+            }
+            Err(_) => Vec::new(),
+        }
+    } else {
+        let org: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM organizations WHERE owner_user_id=$1 ORDER BY created_at LIMIT 1",
+        )
+        .bind(&u.id)
+        .fetch_optional(&s.pool)
+        .await
+        .unwrap_or(None);
+        match org {
+            Some(org) => match crate::db::org_tx(&s.pool, &org).await {
+                Ok(mut tx) => {
+                    let rows = sqlx::query_as(
+                        "SELECT id, title, status FROM business_projects WHERE organization_id=$1 ORDER BY created_at DESC LIMIT 12",
+                    )
+                    .bind(&org)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .unwrap_or_default();
+                    let _ = tx.commit().await;
+                    rows
+                }
+                Err(_) => Vec::new(),
+            },
+            None => Vec::new(),
+        }
+    };
+    let mut list = String::new();
+    if projects.is_empty() {
+        list.push_str("<p class=\"empty\">Aucun projet dans cette organisation.</p>");
+    } else {
+        list.push_str("<ul>");
+        for (id, title, status) in &projects {
+            list.push_str(&format!(
+                "<li><strong>{}</strong> — {} <span class=\"muted\">{}</span></li>",
+                esc(title),
+                esc(status),
+                esc(id)
+            ));
+        }
+        list.push_str("</ul>");
+    }
+    let csrf = crypto::derive_csrf_token(&s.cfg.session_secret, tok);
+    crate::ui::app_page(
+        u,
+        &csrf,
+        "SOLOB Business",
+        &format!(
+            "<div class=\"card\"><h1>SOLOB Business</h1><p>Espace de {} ({}). Paiements : sandbox uniquement, aucun virement réel.</p>\
+<p class=\"note\">Le service Business n'est pas joignable. Les dossiers déjà enregistrés restent lisibles.</p></div>\
+<div class=\"grid g2 fill-sm\"><div class=\"card\"><h2>Projets</h2>{list}</div>\
+<div class=\"card\"><h2>Tâches</h2><p>Les tâches et les rapports de livraison s'ouvrent avec le service Business.</p></div></div>",
+            esc(&u.full_name),
+            esc(&u.role)
+        ),
+    )
 }
 
 fn list(f: &HashMap<String, String>, k: &str) -> Value {

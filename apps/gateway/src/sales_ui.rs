@@ -497,16 +497,34 @@ fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
         } else {
             0
         };
-        counts[i] += 1;
         let who = if row.name.trim().is_empty() {
             row.id.as_str()
         } else {
             row.name.as_str()
         };
+        let title = row
+            .context
+            .get("title")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(who);
+        let stage = row
+            .context
+            .get("stage")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let i = match stage {
+            "gagne" => 3,
+            "negociation" => 2,
+            "proposition" => 1,
+            "qualifie" => 0,
+            _ => i,
+        };
+        counts[i] += 1;
         buckets[i].push_str(&format!(
             "<a class=\"deal\" href=\"/ventes/{}\"><div><strong>{}</strong></div><div class=\"muted\">{}</div><div class=\"muted\">{}</div></a>",
             ui::esc(&row.id),
-            ui::esc(who),
+            ui::esc(title),
             ui::esc(&row.step),
             ui::esc(&row.status)
         ));
@@ -531,9 +549,11 @@ fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
         .iter()
         .map(|c| format!("<option>{}</option>", ui::esc(c)))
         .collect();
+    let n = rows.len();
     format!(
         "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Ventes</p><h1>Demandes</h1>{err}\
 <p class=\"lede\">L'écriture propose. Une personne approuve le brouillon. La comptabilité approuve le montant en cents USD. L'envoi est un clic séparé. Aucun seuil de montant.</p>\
+<div class=\"grid g4\"><div class=\"card kpi\"><div class=\"l\">Dossiers</div><div class=\"v num\">{n}</div><div class=\"d\">opportunités réelles</div></div></div>\
 {items}\
 <h2>Saisie SOLOB+ Closer</h2>\
 <p class=\"note\">Un prospect saisi ici ouvre le même parcours qu'une demande de contact. Aucun client n'est inventé.</p>\

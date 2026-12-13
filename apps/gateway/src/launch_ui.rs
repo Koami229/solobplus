@@ -64,7 +64,13 @@ pub(crate) fn html(status: u16, body: String) -> Response {
 pub(crate) fn page(title: &str, body: &str) -> String {
     crate::ui::page(title, body)
 }
-fn framed(s: &AppState, u: &rbac::AuthUser, tok: &str, title: &str, body: &str) -> String {
+pub(crate) fn framed(
+    s: &AppState,
+    u: &rbac::AuthUser,
+    tok: &str,
+    title: &str,
+    body: &str,
+) -> String {
     crate::ui::app_page(
         u,
         &crypto::derive_csrf_token(&s.cfg.session_secret, tok),
@@ -272,7 +278,7 @@ async fn exams_page(s: &AppState, hm: &HeaderMap, fl: Option<String>) -> Result<
         out += "</table>";
     }
     out += "</div><p><a href=\"/school\">Retour à School</a></p>";
-    Ok(page(EX_T, &out))
+    Ok(framed(s, &u, &tok, EX_T, &out))
 }
 
 pub async fn ui_exam_attempt(
@@ -368,7 +374,7 @@ async fn attempt_page(
         }
     }
     out += "</div><p><a href=\"/school/exams\">Mes examens blancs</a></p>";
-    Ok(page(EX_T, &out))
+    Ok(framed(s, u, tok, EX_T, &out))
 }
 
 /// Correction côté serveur : nombre de bonnes réponses (les réponses invalides comptent faux).
@@ -578,8 +584,34 @@ async fn talent_page(
     );
     out += &format!("<div class=\"heroband hb-violet\"><div><h2>Salut, {}</h2><p>Parcours en cinq étapes. Rien n'est inventé : les étapes suivent ton dossier.</p></div></div>\
 <div class=\"card\"><div class=\"card-h\"><h3>Ton parcours d'intégration</h3></div>{journey}\
-<p class=\"muted\">Étape 1 : le test. Ensuite l'entretien, la Revue humaine, puis le Badge.</p></div>\
-<div class=\"card\"><h1>Mon parcours talent</h1>", esc(&u.full_name));
+<p class=\"muted\">Étape 1 : le test. Ensuite l'entretien, la Revue humaine, puis le Badge.</p></div>", esc(&u.full_name));
+    let missions: Vec<(String, String, String, i64)> = sqlx::query_as(
+        "SELECT id, title, status, amount_minor FROM business_tasks WHERE assigned_contributor_id=$1 ORDER BY created_at DESC LIMIT 6",
+    )
+    .bind(&u.id)
+    .fetch_all(&s.pool)
+    .await
+    .unwrap_or_default();
+    let mut mission_html =
+        String::from("<div class=\"grid g2 fill-sm\"><div class=\"card\"><h3>Missions</h3>");
+    if missions.is_empty() {
+        mission_html.push_str("<p class=\"empty\">Aucune mission pour l'instant. Le parcours ci-dessus mène à la première.</p>");
+    } else {
+        mission_html.push_str("<ul>");
+        for (id, title, status, amount) in &missions {
+            mission_html.push_str(&format!(
+                "<li>{} — {} — {} USD <span class=\"muted\">{}</span></li>",
+                esc(title),
+                esc(status),
+                amount / 100,
+                esc(id)
+            ));
+        }
+        mission_html.push_str("</ul>");
+    }
+    mission_html.push_str("</div><div class=\"card\"><h3>Rémunération</h3><p>Le montant d'une mission est validé par Comptabilité et Finance. Le paiement reste simulé.</p></div></div>");
+    out += &mission_html;
+    out += "<div class=\"card\"><h1>Mon parcours talent</h1>";
     let passed = j
         .as_ref()
         .and_then(|r| r.get::<Option<DateTime<Utc>>, _>("test_passed_at"))
@@ -739,6 +771,43 @@ async fn client_page(
         "<div class=\"heroband hb-indigo\"><div><h2>Bonjour, {}</h2><p>Tes besoins, devis et livraisons. Les montants affichés viennent de tes dossiers, jamais d'une démo figée.</p></div></div>",
         esc(&u.full_name)
     );
+    let org: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM organizations WHERE owner_user_id=$1 ORDER BY created_at LIMIT 1",
+    )
+    .bind(&u.id)
+    .fetch_optional(&s.pool)
+    .await
+    .unwrap_or(None);
+    if let Some(org) = org.as_deref() {
+        if let Ok(mut otx) = crate::db::org_tx(&s.pool, org).await {
+            let projects: Vec<(String, String, String, i64)> = sqlx::query_as(
+                "SELECT id, title, status, amount_minor FROM business_projects WHERE organization_id=$1 ORDER BY created_at DESC LIMIT 6",
+            )
+            .bind(org)
+            .fetch_all(&mut *otx)
+            .await
+            .unwrap_or_default();
+            let _ = otx.commit().await;
+            let mut cards = String::from("<div class=\"grid g2 fill-sm\"><div class=\"card\"><h3>Commandes et livraisons</h3>");
+            if projects.is_empty() {
+                cards.push_str("<p class=\"empty\">Aucune commande pour cette organisation.</p>");
+            } else {
+                cards.push_str("<ul>");
+                for (id, title, status, amount) in &projects {
+                    cards.push_str(&format!(
+                        "<li><a href=\"/business/projects/{}\">{}</a> — {} — {} USD</li>",
+                        esc(id),
+                        esc(title),
+                        esc(status),
+                        amount / 100
+                    ));
+                }
+                cards.push_str("</ul>");
+            }
+            cards.push_str("</div><div class=\"card\"><h3>Devis</h3><p><a href=\"/enterprise/quotes\">Ouvrir les devis</a></p></div></div>");
+            out += &cards;
+        }
+    }
     if !staff {
         let tzo: String = (-12..=14)
             .map(|h: i64| {
@@ -911,7 +980,7 @@ async fn deletion_page(
         _ => out += &format!("<form method=\"post\" action=\"/account/deletion\">{}<label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> Je confirme vouloir supprimer mon compte</label><button type=\"submit\">Demander la suppression</button></form>", hidden(s, tok)),
     }
     out += "</div>";
-    Ok(page(DE_T, &out))
+    Ok(framed(s, u, tok, DE_T, &out))
 }
 pub async fn ui_deletion_post(
     State(s): State<AppState>,
@@ -952,7 +1021,7 @@ pub async fn ui_search(
         rbac::check_role(u.as_ref(), rbac::ALL_ROLES, "core", "SEARCH")?;
         let u = u.unwrap();
         let term = q.get("q").map(|v| v.trim().chars().take(200).collect::<String>()).unwrap_or_default();
-        let mut out = format!("<div class=\"card\"><h1>Recherche</h1><form method=\"get\" action=\"/search\"><label>Mots-clés<input name=\"q\" value=\"{}\" maxlength=\"200\"></label><button type=\"submit\">Chercher</button></form></div>", esc(&term));
+        let mut out = format!("<div class=\"card fill-sm\"><h1>Recherche</h1><form method=\"get\" action=\"/search\"><label>Mots-clés<input name=\"q\" value=\"{}\" maxlength=\"200\"></label><button type=\"submit\">Chercher</button></form><p class=\"empty\">Les résultats de la bibliothèque et des missions s'affichent ici.</p></div>", esc(&term));
         if !term.is_empty() {
             rate_limit::enforce(&s.pool, &format!("ui:search:{}", u.id), 30, 60_000).await?;
             let lib: Vec<(String, String, String)> = if sqlx::query_scalar::<_, bool>("SELECT to_regclass('public.sakc_resources') IS NOT NULL").fetch_one(&s.pool).await? {
@@ -976,7 +1045,7 @@ pub async fn ui_search(
                 out += "</div>";
             }
         }
-        Ok(page(SE_T, &out))
+        Ok(framed(&s, &u, tok.as_deref().unwrap_or(""), SE_T, &out))
     }.await;
     match r {
         Ok(b) => html(200, b),

@@ -74,5 +74,16 @@ CREATE TABLE IF NOT EXISTS sakc_benchmark_items (
   CHECK (review_status <> 'expert_reviewed' OR (reviewer IS NOT NULL AND reviewed_at IS NOT NULL))
 );
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON sakc_sources, sakc_corpus_versions, sakc_resources, sakc_trace_events, sakc_benchmark_items TO solob_app, solob_worker;
-GRANT SELECT ON sakc_sources, sakc_corpus_versions, sakc_resources, sakc_trace_events, sakc_benchmark_items TO solob_readonly;
+-- Roles are created by the gateway migrations. This file is also applied alone by the AI suite.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_app') THEN
+    EXECUTE 'GRANT ALL ON TABLE sakc_sources, sakc_corpus_versions, sakc_resources, sakc_trace_events, sakc_benchmark_items TO solob_app';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_worker') THEN
+    EXECUTE 'GRANT ALL ON TABLE sakc_sources, sakc_corpus_versions, sakc_resources, sakc_trace_events, sakc_benchmark_items TO solob_worker';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_readonly') THEN
+    EXECUTE 'GRANT SELECT ON TABLE sakc_sources, sakc_corpus_versions, sakc_resources, sakc_trace_events, sakc_benchmark_items TO solob_readonly';
+  END IF;
+END $$;

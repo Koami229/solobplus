@@ -121,7 +121,7 @@ async fn render_queue(
         })
         .unwrap_or_default();
     match &langs {
-        None => out += "<div class=\"card\"><p class=\"err\">Votre compte n'a pas d'habilitation de relecture IA active. Demandez-la à un administrateur.</p></div>",
+        None => out += "<div class=\"card fill\"><h2>File de revue</h2><p class=\"err\">Votre compte n'a pas d'habilitation de relecture IA active. Demandez-la à un administrateur.</p><p class=\"empty\">La file, les décisions et l'accord entre relecteurs s'afficheront ici dès qu'une habilitation est active.</p></div>",
         Some(l) => {
             let rows = sqlx::query("SELECT i.item_id, i.kind, i.language, i.status, i.payload->>'title' AS title FROM ai_review_items i \
                  WHERE i.status IN ('pending','in_review') AND (cardinality($2::text[]) = 0 OR i.language = ANY($2)) \
@@ -182,7 +182,8 @@ pub async fn ui_review_item(
 <label>Décision<select name=\"decision\"><option value=\"accept\">Accepter</option><option value=\"needs_fix\">À corriger</option><option value=\"reject\">Rejeter</option></select></label>\
 <label>Note (1-5, facultatif)<input name=\"score\" type=\"number\" min=\"1\" max=\"5\"></label>\
 <label>Commentaire<textarea name=\"comment\" maxlength=\"4000\"></textarea></label><button>Enregistrer ma relecture</button></form>", hidden(&s, &tok), esc(&id)) };
-        Ok(crate::ui::page(TITLE, &format!("<div class=\"card\"><h1>Item {}</h1><p>Type : {} · Langue : {} · Source : {}</p><dl>{fields}</dl>{form}<p><a href=\"/review\">Retour à la file</a></p></div>",
+        let csrf = crypto::derive_csrf_token(&s.cfg.session_secret, &tok);
+        Ok(crate::ui::app_page(&u, &csrf, TITLE, &format!("<div class=\"card\"><h1>Item {}</h1><p>Type : {} · Langue : {} · Source : {}</p><dl>{fields}</dl>{form}<p><a href=\"/review\">Retour à la file</a></p></div>",
             esc(&id), esc(&row.get::<String, _>("kind")), esc(&lang), esc(&row.get::<String, _>("source_ref")))))
     }.await;
     match r {

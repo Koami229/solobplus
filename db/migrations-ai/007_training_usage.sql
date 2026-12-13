@@ -40,5 +40,15 @@ BEGIN
   RETURN n;
 END $$;
 
-GRANT SELECT, INSERT ON contribution_training_audit TO solob_app, solob_worker;
-GRANT SELECT ON contribution_training_audit TO solob_readonly;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_app') THEN
+    EXECUTE 'GRANT ALL ON TABLE contribution_training_audit TO solob_app';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_worker') THEN
+    EXECUTE 'GRANT ALL ON TABLE contribution_training_audit TO solob_worker';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_readonly') THEN
+    EXECUTE 'GRANT SELECT ON TABLE contribution_training_audit TO solob_readonly';
+  END IF;
+END $$;

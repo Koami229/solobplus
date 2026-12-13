@@ -545,6 +545,9 @@ pub async fn seed_synthetic(s: &AppState, actor: Option<&AuthUser>) -> Result<Va
                 .await?;
             }
         }
+        if let Err(e) = crate::showcase::seed(pool).await {
+            tracing::warn!(error = %e, "synthetic showcase was not written");
+        }
         return Ok(json!({"seeded": true, "alreadySeeded": true, "syntheticAccounts": accounts}));
     }
     let mut made = std::collections::HashMap::new();
@@ -604,6 +607,9 @@ pub async fn seed_synthetic(s: &AppState, actor: Option<&AuthUser>) -> Result<Va
         json!({"accounts": SYNTHETIC.len(), "pillarData": pillar}),
     )
     .await;
+    if let Err(e) = crate::showcase::seed(pool).await {
+        tracing::warn!(error = %e, "synthetic showcase was not written");
+    }
     Ok(
         json!({"seeded": true, "alreadySeeded": false, "syntheticAccounts": accounts, "pillarData": pillar}),
     )

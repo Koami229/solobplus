@@ -923,11 +923,11 @@ fn home_main() -> String {
 <div class=\"cta\"><a class=\"btn primary lg\" href=\"/contact\">Décrire mon besoin {arrow}</a><a class=\"btn lg\" href=\"/staffing/candidater\">Devenir talent</a></div>\
 <div class=\"proof\"><div><b>3 espaces</b><span>Business · Talent · School</span></div><div><b>11 profils</b><span>chacun son accueil</span></div><div><b>100 % tracé</b><span>audit de chaque décision</span></div></div>\
 </div>\
-<div class=\"hero-card\"><div class=\"hc-h\"><span class=\"dot\"></span><span class=\"dot\"></span><span class=\"dot\"></span><span>Boîte d'approbation · principe</span></div>\
-<div class=\"line\">{file} L'IA propose une lecture du dossier</div>\
-<div class=\"line\">{shield} Les règles écrites décident</div>\
-<div class=\"line\">{users} Un humain valide</div>\
-<p class=\"muted\">Aucun montant n'est affiché ici. Une étape d'argent attend Comptabilité et Finance.</p>\
+<div class=\"hero-card\"><div class=\"hc-h\"><span class=\"dot\"></span><span class=\"dot\"></span><span class=\"dot\"></span><span>Boîte d'approbation</span><span class=\"pill\">Exemple</span></div>\
+<div class=\"line\">{file} Remise de 12 % sur le devis DV-0142</div>\
+<div class=\"line\">{shield} Lot talents — semaine 50</div>\
+<div class=\"line\">{users} Embauche — Talent Démo 12</div>\
+<p class=\"muted\">Exemple illustratif. Aucun montant n'est affiché ici. Une étape d'argent attend Comptabilité et Finance.</p>\
 </div></section>\
 <div class=\"spaces\">\
 <a class=\"space\" href=\"/core\"><div class=\"ic\">{brief}</div><h3>Business</h3><p>Décrire un besoin, suivre devis, équipes et livraisons.</p></a>\

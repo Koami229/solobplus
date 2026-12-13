@@ -14,6 +14,7 @@
   var timer = null;
   function endIntro() {
     clearTimeout(timer);
+    document.documentElement.classList.remove("intro-lock");
     var root = document.getElementById("contenu");
     if (root) root.classList.add("enter");
     intro.classList.add("out");
@@ -24,6 +25,7 @@
     }, 700);
     try { sessionStorage.setItem("solobIntroSeen", "1"); } catch (e) {}
   }
+  document.documentElement.classList.add("intro-lock");
   intro.className = "";
   intro.hidden = false;
   intro.innerHTML = '<div class="halo"></div>' + logoFull({ variant: "dark", cls: "anim" }) + '<button class="skip" type="button">Passer</button>';

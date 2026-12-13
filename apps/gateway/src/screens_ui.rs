@@ -23,34 +23,15 @@ pub async fn inbox(State(s): State<AppState>, hm: HeaderMap) -> Result<Response,
         return Ok(res);
     }
     let rows = waiting(&s).await?;
-    let mut list = String::new();
-    if rows.is_empty() {
-        list.push_str("<p>Aucune validation en attente.</p>");
-    }
-    for row in &rows {
-        let finance = is_finance_step(&row.step);
-        let who = if finance {
-            "Comptabilité et Finance"
-        } else {
-            "Une personne, pas le demandeur"
-        };
-        list.push_str(&format!(
-            "<li><a href=\"{}\">{}</a> — {} — {}. {}</li>",
-            ui::esc(&row.href),
-            ui::esc(&row.domain),
-            ui::esc(&row.step),
-            ui::esc(&row.label),
-            who
-        ));
-    }
+    let board = flux_board(&rows);
     let main = format!(
         "<article class=\"sheet\"><div class=\"wrap\" id=\"flow-inbox\"><p class=\"eyebrow\" id=\"flux-all\">Flux</p>\
 <h1>Boîte d'approbation</h1>\
-<p class=\"sub\">Ce qui attend une décision humaine. Ouvrez un dossier pour la proposition, les règles et l'historique.</p>\
+<p class=\"sub\">Ce qui attend une décision humaine, avec la proposition de l'IA et le contrôle des règles.</p>\
 <p>En attente : <strong id=\"flow-inbox-count\">{}</strong>.</p>\
 <p>Les étapes de montant s'ouvrent dans le dossier. Seul le rôle Comptabilité et Finance peut les valider. L'administrateur peut saisir un montant initial, pas l'approuver.</p>\
 <p><a href=\"/flux/domaines\">Dossiers par domaine</a> · <a href=\"/flux/regles\">Règles, en lecture</a></p>\
-<ul>{list}</ul></div></article>",
+{board}</div></article>",
         rows.len()
     );
     Ok(page(
@@ -92,8 +73,10 @@ pub async fn domains(State(s): State<AppState>, hm: HeaderMap) -> Result<Respons
     }
     let main = format!(
         "<article class=\"sheet\"><div class=\"wrap\"><h1>Dossiers par domaine</h1>\
-<p>Comptage des exécutions. Le contenu des dossiers n'est pas recopié ici.</p><ul>{list}</ul>\
-<p><a href=\"/flux\">Boîte d'approbation</a></p></div></article>"
+<p>Comptage des exécutions. Le contenu des dossiers n'est pas recopié ici.</p>\
+<div class=\"grid g2 fill\"><div class=\"card\"><h3>Domaines</h3><ul>{list}</ul></div>\
+<div class=\"card\"><h3>Lecture</h3><p>Chaque domaine ouvre son écran. Les montants restent dans le dossier de Finance.</p>\
+<p><a class=\"btn\" href=\"/flux\">Boîte d'approbation</a></p></div></div></div></article>"
     );
     Ok(page(&s, &issued, user.as_ref(), "Dossiers — SOLOB", &main))
 }
@@ -127,7 +110,7 @@ pub async fn rules(State(s): State<AppState>, hm: HeaderMap) -> Result<Response,
     let main = format!(
         "<article class=\"sheet\"><div class=\"wrap\"><h1>Règles</h1>\
 <p>Lecture seule. Cette page n'enregistre ni ne modifie une règle. Aucun seuil de montant n'y est saisi.</p>\
-<ul>{list}</ul><p><a href=\"/flux\">Boîte d'approbation</a></p></div></article>"
+<div class=\"card fill\"><ul>{list}</ul><p><a class=\"btn\" href=\"/flux\">Boîte d'approbation</a></p></div></div></article>"
     );
     Ok(page(&s, &issued, user.as_ref(), "Règles — SOLOB", &main))
 }
@@ -158,11 +141,95 @@ pub async fn direct(State(s): State<AppState>, hm: HeaderMap) -> Result<Response
         .into_response())
 }
 
+fn flux_board(rows: &[Wait]) -> String {
+    if rows.is_empty() {
+        return "<div class=\"cols3 fill\"><div class=\"lst\"><p class=\"empty\">Aucune validation en attente.</p></div>\
+<div class=\"det\"><div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Proposition de l'IA</div>\
+<p>Quand un dossier attendra, la proposition, les règles et l'historique s'afficheront ici.</p></div>\
+<p><a class=\"btn\" href=\"/flux/regles\">Voir les règles</a></p></div>\
+<div class=\"aud\"><h3>Historique d'audit</h3><p class=\"empty\">Aucune entrée.</p></div></div>"
+            .into();
+    }
+    let mut list = String::new();
+    for (i, row) in rows.iter().enumerate() {
+        let finance = is_finance_step(&row.step);
+        let who = if finance {
+            "Comptabilité et Finance"
+        } else {
+            "Une personne, pas le demandeur"
+        };
+        let title = row
+            .context
+            .get("title")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&row.label);
+        list.push_str(&format!(
+            "<a class=\"li{}\" href=\"{}\"><div class=\"t\">{}</div><div class=\"m\"><span>{}</span><span>{}</span><span>{}</span></div></a>",
+            if i == 0 { " sel" } else { "" },
+            ui::esc(&row.href),
+            ui::esc(title),
+            ui::esc(&row.domain),
+            ui::esc(&row.step),
+            who
+        ));
+    }
+    let row = &rows[0];
+    let ai = row
+        .context
+        .get("ai")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Aucune proposition n'est encore enregistrée sur ce dossier.");
+    let summary = row
+        .context
+        .get("summary")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let mut rules = String::new();
+    if let Some(items) = row.context.get("rules").and_then(|v| v.as_array()) {
+        for item in items {
+            let ok = item.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            rules.push_str(&format!(
+                "<div class=\"rule\"><b class=\"k {}\">{}</b><span>{}</span></div>",
+                if ok { "ok" } else { "w" },
+                if ok { "✓" } else { "!" },
+                ui::esc(text)
+            ));
+        }
+    }
+    if rules.is_empty() {
+        rules.push_str("<p class=\"empty\">Aucune règle évaluée pour ce dossier.</p>");
+    }
+    format!(
+        "<div class=\"cols3 fill\"><div class=\"lst\"><div class=\"tabs\"><span class=\"on\">À traiter · {}</span></div>{list}</div>\
+<div class=\"det\"><div class=\"faint\">{}</div><h2>{}</h2><p>{}</p>\
+<div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Proposition de l'IA</div><p>{}</p></div>\
+<div><div class=\"faint\">Les règles décident</div>{rules}</div>\
+<div class=\"act\"><a class=\"btn primary\" href=\"{}\">Approuver</a><a class=\"btn\" href=\"{}\">Précisions</a><a class=\"btn danger ghost\" href=\"{}\">Refuser</a></div></div>\
+<div class=\"aud\"><h3>Historique d'audit</h3><p class=\"muted\">Le détail daté est dans le dossier. Chaque décision y est conservée.</p></div></div>",
+        rows.len(),
+        ui::esc(&row.domain),
+        ui::esc(
+            row.context
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&row.label)
+        ),
+        ui::esc(summary),
+        ui::esc(ai),
+        ui::esc(&row.href),
+        ui::esc(&row.href),
+        ui::esc(&row.href)
+    )
+}
+
 struct Wait {
     domain: String,
     step: String,
     label: String,
     href: String,
+    context: serde_json::Value,
 }
 
 async fn waiting(s: &AppState) -> Result<Vec<Wait>, AppError> {
@@ -177,10 +244,11 @@ async fn waiting(s: &AppState) -> Result<Vec<Wait>, AppError> {
             Option<String>,
             Option<String>,
             Option<String>,
+            String,
         ),
     >(
         "SELECT i.id, i.definition_key, i.current_step, \
-         COALESCE(q.full_name, '') , d.id, t.id, p.id \
+         COALESCE(q.full_name, '') , d.id, t.id, p.id, i.context::text \
          FROM workflow_runs i \
          LEFT JOIN public_inquiries q ON q.id = i.subject_id \
          LEFT JOIN finance_documents d ON d.instance_id = i.id \
@@ -195,7 +263,7 @@ async fn waiting(s: &AppState) -> Result<Vec<Wait>, AppError> {
     tx.commit().await.ok();
     Ok(rows
         .into_iter()
-        .map(|(id, key, step, name, doc, ticket, purchase)| {
+        .map(|(id, key, step, name, doc, ticket, purchase, context)| {
             let href = match key.as_str() {
                 "staffing_language_mission" => format!("/staffing/approbations/{id}"),
                 "business_sales_quote" => format!("/ventes/{id}"),
@@ -216,6 +284,7 @@ async fn waiting(s: &AppState) -> Result<Vec<Wait>, AppError> {
                 step,
                 label,
                 href,
+                context: serde_json::from_str(&context).unwrap_or_else(|_| serde_json::json!({})),
             }
         })
         .collect())

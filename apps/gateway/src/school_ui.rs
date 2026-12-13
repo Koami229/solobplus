@@ -114,6 +114,30 @@ pub async fn render(
     let doc_sel = format!("<label>Document source<select name=\"documentId\"><option value=\"\">— aucun —</option>{docs}</select></label>");
     let subj = options(&cat["subjects"], "name", &s_(&prof, "primary_subject_id"));
     let mut out = String::new();
+    let acts: Vec<String> = sqlx::query_scalar(
+        "SELECT summary FROM school_learning_activities WHERE user_id=$1 ORDER BY created_at DESC LIMIT 6",
+    )
+    .bind(&u.id)
+    .fetch_all(&s.pool)
+    .await
+    .unwrap_or_default();
+    let mut dash = String::from("<div class=\"grid g2 fill-sm\">");
+    if acts.is_empty() {
+        dash.push_str("<div class=\"card\"><h3>Cours et devoirs</h3><p class=\"empty\">Aucun cours n'est encore au dossier. Le formulaire ci-dessous crée le premier.</p></div>");
+    } else {
+        dash.push_str("<div class=\"card\"><h3>Cours et devoirs</h3><ul>");
+        for summary in &acts {
+            dash.push_str(&format!("<li>{}</li>", esc(summary)));
+        }
+        dash.push_str("</ul></div>");
+    }
+    if u.role == "teacher" || u.role == "admin" {
+        dash.push_str("<div class=\"card\"><h3>File de correction</h3><p>Les copies notées apparaissent dans la progression. La distribution se lit dans la moyenne.</p></div>");
+    } else {
+        dash.push_str("<div class=\"card\"><h3>Examens blancs</h3><p><a href=\"/school/exams\">Ouvrir les examens blancs</a></p></div>");
+    }
+    dash.push_str("</div>");
+    out += &dash;
     if let Some((ok, m)) = flash {
         out += &format!(
             "<div class=\"card {}\" role=\"status\">{}</div>",

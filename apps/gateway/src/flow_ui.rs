@@ -1221,13 +1221,31 @@ fn inbox_main(csrf: &str, rows: &[FlowRow], err: Option<&str>, role: &str) -> St
     for row in rows {
         cards.push_str(&card(csrf, row, role));
     }
+    let mut short = String::new();
+    for row in rows.iter().take(5) {
+        let score = row
+            .context
+            .get("score_percent")
+            .and_then(|v| v.as_i64())
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "—".into());
+        short.push_str(&format!(
+            "<li>{} — score {}</li>",
+            ui::esc(&row.id),
+            ui::esc(&score)
+        ));
+    }
+    if short.is_empty() {
+        short.push_str("<li>Aucune présélection. Les scores apparaissent quand une candidature est dans le flux.</li>");
+    }
     format!(
         "<article class=\"sheet\"><div class=\"wrap\" id=\"flow-inbox\"><p class=\"eyebrow\">Staffing</p>\
 <h1>File d'approbation</h1>{err}\
 <p>En attente : <strong id=\"flow-inbox-count\">{pending}</strong>.</p>\
 <p class=\"lede\">Une affectation n'est créée que si la langue a été vérifiée, qu'une personne approuve la candidature, puis que le rôle Comptabilité et Finance approuve le montant en cents USD. Aucun seuil de montant n'est appliqué.</p>\
 <p><a href=\"/flux\">Boîte commune : Ventes, Finance, Support, Achats</a></p>\
-{cards}</div></article>"
+<div class=\"grid g2 fill-sm\"><div class=\"card\"><h3>Candidatures</h3>{cards}</div>\
+<div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Présélection de l'IA</div><ul>{short}</ul></div></div></div></article>"
     )
 }
 

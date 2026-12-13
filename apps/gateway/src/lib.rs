@@ -26,5 +26,6 @@ pub mod sales_ui;
 pub mod school_ui;
 pub mod screens_ui;
 pub mod shell;
+pub mod showcase;
 pub mod site;
 pub mod ui;
