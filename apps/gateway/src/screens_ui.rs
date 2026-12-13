@@ -142,6 +142,7 @@ pub async fn direct(State(s): State<AppState>, hm: HeaderMap) -> Result<Response
 }
 
 fn flux_board(rows: &[Wait]) -> String {
+    use crate::present::{self, ctx_i64, ctx_str};
     if rows.is_empty() {
         return "<div class=\"cols3 fill\"><div class=\"lst\"><p class=\"empty\">Aucune validation en attente.</p></div>\
 <div class=\"det\"><div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Proposition de l'IA</div>\
@@ -158,33 +159,67 @@ fn flux_board(rows: &[Wait]) -> String {
         } else {
             "Une personne, pas le demandeur"
         };
-        let title = row
-            .context
-            .get("title")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&row.label);
+        let title = present::display_title(ctx_str(&row.context, "title"), &row.label);
+        let reference = {
+            let r = ctx_str(&row.context, "ref");
+            if r.is_empty() {
+                present::human_ref(&title)
+            } else {
+                r.to_string()
+            }
+        };
+        let amt = ctx_i64(&row.context, "amount_minor")
+            .map(present::usd_cents)
+            .unwrap_or_else(|| "—".into());
+        let risk = ctx_str(&row.context, "risk");
+        let risk_pill = if risk.is_empty() {
+            String::new()
+        } else {
+            present::pill(
+                &format!("Risque {}", risk.to_lowercase()),
+                if risk.eq_ignore_ascii_case("faible") {
+                    "ok"
+                } else {
+                    "warn"
+                },
+            )
+        };
         list.push_str(&format!(
-            "<a class=\"li{}\" href=\"{}\"><div class=\"t\">{}</div><div class=\"m\"><span>{}</span><span>{}</span><span>{}</span></div></a>",
+            "<a class=\"li{}\" href=\"{}\"><div class=\"t\">{}</div><div class=\"m\">{}<span>{}</span><span>{}</span><span class=\"sp\"></span><b class=\"num\">{}</b></div><span class=\"muted\">{who}</span>{risk_pill}</a>",
             if i == 0 { " sel" } else { "" },
             ui::esc(&row.href),
-            ui::esc(title),
-            ui::esc(&row.domain),
-            ui::esc(&row.step),
-            who
+            ui::esc(&title),
+            present::pill(&row.domain, "ac"),
+            ui::esc(&reference),
+            present::step_fr(&row.step),
+            ui::esc(&amt)
         ));
     }
     let row = &rows[0];
-    let ai = row
-        .context
-        .get("ai")
-        .and_then(|v| v.as_str())
-        .unwrap_or("Aucune proposition n'est encore enregistrée sur ce dossier.");
-    let summary = row
-        .context
-        .get("summary")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let title = present::display_title(ctx_str(&row.context, "title"), &row.domain);
+    let reference = {
+        let r = ctx_str(&row.context, "ref");
+        if r.is_empty() {
+            present::human_ref(&title)
+        } else {
+            r.to_string()
+        }
+    };
+    let ai = {
+        let text = present::clean(ctx_str(&row.context, "ai"));
+        if text.is_empty() {
+            "La proposition sera affichée ici dès que le dossier l'aura enregistrée.".into()
+        } else {
+            text
+        }
+    };
+    let conf = ctx_i64(&row.context, "confidence");
+    let ai_title = match conf {
+        Some(n) => format!("Proposition de l'IA · confiance {n} %"),
+        None => "Proposition de l'IA".into(),
+    };
+    let summary = present::clean(ctx_str(&row.context, "summary"));
+    let by = present::clean(ctx_str(&row.context, "by"));
     let mut rules = String::new();
     if let Some(items) = row.context.get("rules").and_then(|v| v.as_array()) {
         for item in items {
@@ -194,30 +229,58 @@ fn flux_board(rows: &[Wait]) -> String {
                 "<div class=\"rule\"><b class=\"k {}\">{}</b><span>{}</span></div>",
                 if ok { "ok" } else { "w" },
                 if ok { "✓" } else { "!" },
-                ui::esc(text)
+                ui::esc(&present::clean(text))
             ));
         }
     }
     if rules.is_empty() {
         rules.push_str("<p class=\"empty\">Aucune règle évaluée pour ce dossier.</p>");
     }
+    let mut audit = String::new();
+    if let Some(items) = row.context.get("audit").and_then(|v| v.as_array()) {
+        for item in items {
+            let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let when = item.get("when").and_then(|v| v.as_str()).unwrap_or("");
+            let ai_ev = item.get("ai").and_then(|v| v.as_bool()).unwrap_or(false);
+            audit.push_str(&format!(
+                "<div class=\"ev{}\"><i></i><div><div class=\"t\">{}</div><div class=\"m\">{}</div></div></div>",
+                if ai_ev { " evai" } else { "" },
+                ui::esc(&present::clean(text)),
+                ui::esc(when)
+            ));
+        }
+    }
+    if audit.is_empty() {
+        audit.push_str("<p class=\"empty\">Aucune entrée pour l'instant. Chaque décision est conservée dans le dossier.</p>");
+    }
+    let risk = ctx_str(&row.context, "risk");
+    let risk_pill = if risk.is_empty() {
+        String::new()
+    } else {
+        present::pill(
+            &format!("Risque {}", risk.to_lowercase()),
+            if risk.eq_ignore_ascii_case("faible") {
+                "ok"
+            } else {
+                "warn"
+            },
+        )
+    };
     format!(
         "<div class=\"cols3 fill\"><div class=\"lst\"><div class=\"tabs\"><span class=\"on\">À traiter · {}</span></div>{list}</div>\
-<div class=\"det\"><div class=\"faint\">{}</div><h2>{}</h2><p>{}</p>\
-<div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Proposition de l'IA</div><p>{}</p></div>\
+<div class=\"det\"><div class=\"row\"><div><div class=\"faint\">{} · {}</div><h2>{}</h2></div><span class=\"sp\"></span>{risk_pill}</div>\
+<p>{}</p>\
+<div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>{}</div><p>{}</p></div>\
 <div><div class=\"faint\">Les règles décident</div>{rules}</div>\
 <div class=\"act\"><a class=\"btn primary\" href=\"{}\">Approuver</a><a class=\"btn\" href=\"{}\">Précisions</a><a class=\"btn danger ghost\" href=\"{}\">Refuser</a></div></div>\
-<div class=\"aud\"><h3>Historique d'audit</h3><p class=\"muted\">Le détail daté est dans le dossier. Chaque décision y est conservée.</p></div></div>",
+<div class=\"aud\"><h3>Historique d'audit</h3><div class=\"tl\">{audit}</div></div></div>",
         rows.len(),
-        ui::esc(&row.domain),
-        ui::esc(
-            row.context
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&row.label)
-        ),
-        ui::esc(summary),
-        ui::esc(ai),
+        ui::esc(&reference),
+        ui::esc(&by),
+        ui::esc(&title),
+        ui::esc(&summary),
+        ui::esc(&ai_title),
+        ui::esc(&ai),
         ui::esc(&row.href),
         ui::esc(&row.href),
         ui::esc(&row.href)

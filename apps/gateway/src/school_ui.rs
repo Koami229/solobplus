@@ -121,22 +121,55 @@ pub async fn render(
     .fetch_all(&s.pool)
     .await
     .unwrap_or_default();
-    let mut dash = String::from("<div class=\"grid g2 fill-sm\">");
+    let mut courses = String::from("<div class=\"card\"><h3>Mes cours</h3>");
     if acts.is_empty() {
-        dash.push_str("<div class=\"card\"><h3>Cours et devoirs</h3><p class=\"empty\">Aucun cours n'est encore au dossier. Le formulaire ci-dessous crée le premier.</p></div>");
-    } else {
-        dash.push_str("<div class=\"card\"><h3>Cours et devoirs</h3><ul>");
-        for summary in &acts {
-            dash.push_str(&format!("<li>{}</li>", esc(summary)));
+        courses.push_str("<p class=\"empty\">Aucun cours n'est encore au dossier.</p>");
+    }
+    for summary in acts.iter().filter(|s| s.contains("Module")) {
+        let clean = crate::present::clean(summary);
+        let pct = clean
+            .split('%')
+            .next()
+            .map(str::trim)
+            .and_then(|s| s.rsplit(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse::<i64>().ok())
+            .unwrap_or(0);
+        let word = clean.split([' ', '·']).next().unwrap_or("Cours");
+        let initials: String = word.chars().take(2).collect::<String>().to_uppercase();
+        courses.push_str(&format!(
+            "<div class=\"course\"><div class=\"cv amber\">{}</div><div><div>{}</div>{}</div><b class=\"num\">{} %</b></div>",
+            esc(&initials),
+            esc(&clean),
+            crate::present::bar(pct),
+            pct
+        ));
+    }
+    courses.push_str("</div>");
+    let side = if u.role == "teacher" || u.role == "admin" {
+        let copies: Vec<(String, i32, i32)> = sqlx::query_as(
+            "SELECT e.title, s.score::int, s.max_score::int FROM school_exercise_submissions s JOIN school_exercises e ON e.id = s.exercise_id ORDER BY s.created_at DESC LIMIT 8",
+        )
+        .fetch_all(&s.pool)
+        .await
+        .unwrap_or_default();
+        let mut q = String::from("<div class=\"card\"><h3>File de correction</h3>");
+        if copies.is_empty() {
+            q.push_str("<p class=\"empty\">Aucune copie en attente.</p>");
         }
-        dash.push_str("</ul></div>");
-    }
-    if u.role == "teacher" || u.role == "admin" {
-        dash.push_str("<div class=\"card\"><h3>File de correction</h3><p>Les copies notées apparaissent dans la progression. La distribution se lit dans la moyenne.</p></div>");
+        for (title, score, max) in &copies {
+            q.push_str(&format!(
+                "<div class=\"row\"><div><b>{}</b><div class=\"muted\">Pré-corrigée · {} / {}</div></div><span class=\"sp\"></span><a class=\"btn sm\" href=\"/school\">Ouvrir</a></div>",
+                esc(&crate::present::clean(title)),
+                score,
+                max
+            ));
+        }
+        q.push_str("</div>");
+        q
     } else {
-        dash.push_str("<div class=\"card\"><h3>Examens blancs</h3><p><a href=\"/school/exams\">Ouvrir les examens blancs</a></p></div>");
-    }
-    dash.push_str("</div>");
+        "<div class=\"col\"><div class=\"card\"><h3>Prochain examen</h3><p>Examens blancs chronométrés, corrigés côté serveur.</p><p><a class=\"btn sm\" href=\"/school/exams\">Voir les consignes</a></p></div><div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Tuteur SOLOB AI</div><p>Le tuteur explique et fait réviser. Il ne note pas à ta place.</p></div></div>".into()
+    };
+    let dash = format!("<div class=\"grid g-split\">{courses}{side}</div>");
     out += &dash;
     if let Some((ok, m)) = flash {
         out += &format!(
@@ -151,11 +184,11 @@ pub async fn render(
     let ps = &ws["progressSummary"];
     out += &format!("<div class=\"card\"><h2>Progression</h2><p>Activités : {} · Documents : {} · Exercices notés : {} · Moyenne : {} % · Progression cumulée : {}/100</p></div>",
         esc(&s_(ps, "totalActivities")), esc(&s_(ps, "documentsUploaded")), esc(&s_(ps, "exercisesCompleted")), esc(&s_(ps, "averageScorePercentage")), esc(&s_(ps, "cumulativeProgressScore")));
-    out += &format!("<div class=\"card\"><h2>Profil académique</h2><form method=\"post\" action=\"/school/profile\">{hidden}\
+    out += &format!("<details class=\"fold\"><summary>Profil académique</summary><div class=\"fold-b\"><form method=\"post\" action=\"/school/profile\">{hidden}\
 <label>Pays<input name=\"country\" value=\"{}\" required maxlength=\"64\"></label>\
 <label>Programme<select name=\"curriculumId\">{}</select></label><label>Niveau<select name=\"levelId\">{}</select></label>\
 <label>Matière principale<select name=\"primarySubjectId\">{subj}</select></label>\
-<label>Établissement<input name=\"institutionName\" value=\"{}\" maxlength=\"200\"></label><button>Enregistrer</button></form></div>",
+<label>Établissement<input name=\"institutionName\" value=\"{}\" maxlength=\"200\"></label><button>Enregistrer</button></form></div></details>",
         esc(&s_(&prof, "country")), options(&cat["curricula"], "name", &s_(&prof, "curriculum_id")), options(&cat["levels"], "name", &s_(&prof, "level_id")),
         esc(&s_(&prof, "institution_name")));
     let teacher = if u.role == "teacher" || u.role == "admin" {
@@ -163,9 +196,9 @@ pub async fn render(
     } else {
         ""
     };
-    out += &format!("<div class=\"card\"><h2>Déposer un document de cours</h2><p>Formats : txt, md, csv, json, pdf, wav, mp3 — 10 Mo max. Les exécutables et scripts sont refusés.</p>\
+    out += &format!("<details class=\"fold\"><summary>Déposer un document de cours</summary><div class=\"fold-b\"><p>Formats : txt, md, csv, json, pdf, wav, mp3 — 10 Mo max. Les exécutables et scripts sont refusés.</p>\
 <form method=\"post\" action=\"/school/upload\" enctype=\"multipart/form-data\">{hidden}<label>Titre<input name=\"title\" required minlength=\"2\" maxlength=\"200\"></label>\
-<label>Matière<select name=\"subjectId\"><option value=\"\">—</option>{subj}</select></label><label>Fichier<input type=\"file\" name=\"file\" required></label>{teacher}<button>Déposer</button></form></div>");
+<label>Matière<select name=\"subjectId\"><option value=\"\">—</option>{subj}</select></label><label>Fichier<input type=\"file\" name=\"file\" required></label>{teacher}<button>Déposer</button></form></div></details>");
     out += &format!("<div class=\"card\"><h2>Explication sourcée</h2><form method=\"post\" action=\"/school/explain\">{hidden}\
 <label>Question<textarea name=\"question\" required minlength=\"3\" maxlength=\"12000\"></textarea></label>{doc_sel}<button>Expliquer</button></form></div>");
     let mts: String = [
@@ -210,16 +243,21 @@ pub async fn render(
     }
     out += "</ul></div>";
     let band = if u.role == "teacher" {
-        format!("<div class=\"heroband hb-amber\"><div><h2>Tableau de bord · {}</h2><p>Espace enseignant : classes, corrections et examens. Distinct de l'accueil étudiant.</p></div></div>", esc(&u.full_name))
+        format!("<div class=\"heroband hb-amber\"><div><h2>Tableau de bord · {}</h2><p>Espace enseignant : classes, corrections et examens. Distinct de l'accueil étudiant.</p></div></div>", esc(&crate::present::clean(&u.full_name)))
     } else {
-        format!("<div class=\"heroband hb-amber\"><div><h2>Bonne reprise, {}</h2><p>Cours, examens et tuteur. Le tuteur explique ; il ne note pas à ta place.</p></div></div>", esc(&u.full_name))
+        format!("<div class=\"heroband hb-amber\"><div><h2>Bonne reprise, {}</h2><p>Cours, examens et tuteur. Le tuteur explique ; il ne note pas à ta place.</p></div></div>", esc(&crate::present::clean(&u.full_name)))
     };
     let title = if u.role == "teacher" {
         "Tableau de bord enseignant"
     } else {
         "Accueil étudiant"
     };
-    Ok(crate::ui::app_page(u, &csrf, title, &format!("{band}<div class=\"card\"><h1>{title}</h1><p>Espace académique de {} ({}). Mode IA : démonstration déterministe (aucun fournisseur externe).</p></div>{out}", esc(&u.full_name), esc(&u.role))))
+    Ok(crate::ui::app_page(
+        u,
+        &csrf,
+        title,
+        &format!("{band}{out}"),
+    ))
 }
 
 pub async fn ui_school(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {

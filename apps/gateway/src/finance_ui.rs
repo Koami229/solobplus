@@ -331,23 +331,25 @@ struct DocRow {
     status: String,
     step: String,
     label: String,
+    extracted: serde_json::Value,
 }
 
 async fn load_documents(s: &AppState) -> Result<Vec<DocRow>, AppError> {
-    let rows = sqlx::query_as::<_, (String, String, String, Option<String>, String)>(
-        "SELECT d.id, d.kind, d.status, r.current_step, left(d.source_text, 90) FROM finance_documents d \
+    let rows = sqlx::query_as::<_, (String, String, String, Option<String>, String, String)>(
+        "SELECT d.id, d.kind, d.status, r.current_step, left(d.source_text, 120), d.extracted::text FROM finance_documents d \
          LEFT JOIN workflow_runs r ON r.id = d.instance_id ORDER BY d.created_at DESC LIMIT 100",
     )
     .fetch_all(&s.pool)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, kind, status, step, label)| DocRow {
+        .map(|(id, kind, status, step, label, extracted)| DocRow {
             id,
             kind,
             status,
             step: step.unwrap_or_else(|| "en attente du moteur".into()),
             label,
+            extracted: serde_json::from_str(&extracted).unwrap_or_else(|_| serde_json::json!({})),
         })
         .collect())
 }
@@ -380,6 +382,62 @@ async fn instance_for(s: &AppState, id: &str) -> Result<Option<String>, AppError
     Ok(batch)
 }
 
+fn doc_cents(row: &DocRow) -> i64 {
+    row.extracted
+        .get("lines")
+        .and_then(|v| v.as_array())
+        .map(|lines| {
+            lines
+                .iter()
+                .filter_map(|line| line.as_array()?.get(1)?.as_i64())
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+fn doc_title(row: &DocRow) -> String {
+    let from_json = crate::present::ctx_str(&row.extracted, "title");
+    if from_json.is_empty() {
+        crate::present::display_title(&row.label, "Montant à valider")
+    } else {
+        crate::present::clean(from_json)
+    }
+}
+
+fn finance_side(row: &DocRow) -> String {
+    let mut lines = String::new();
+    if let Some(items) = row.extracted.get("lines").and_then(|v| v.as_array()) {
+        for line in items {
+            let Some(pair) = line.as_array() else {
+                continue;
+            };
+            let name = pair.first().and_then(|v| v.as_str()).unwrap_or("");
+            let cents = pair.get(1).and_then(|v| v.as_i64()).unwrap_or(0);
+            lines.push_str(&format!(
+                "<div class=\"row\"><span class=\"muted\">{}</span><span class=\"sp\"></span><b class=\"num\">{}</b></div>",
+                ui::esc(&crate::present::clean(name)),
+                ui::esc(&crate::present::usd_cents(cents))
+            ));
+        }
+    }
+    let note = crate::present::clean(crate::present::ctx_str(&row.extracted, "note"));
+    let note = if note.is_empty() {
+        "Ouvrez le dossier pour enregistrer ou valider le montant. Le paiement reste simulé.".into()
+    } else {
+        note
+    };
+    format!(
+        "<div class=\"card\"><div class=\"faint\">{}</div><h3>{}</h3>{lines}\
+<div class=\"row\"><b>Montant à valider (USD)</b><span class=\"sp\"></span><span class=\"num\">{}</span></div></div>\
+<div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Contrôle de l'IA</div><p>{note}</p></div>\
+<p><a class=\"btn primary\" href=\"/finance/{}\">Valider le montant</a></p>",
+        ui::esc(crate::present::ctx_str(&row.extracted, "ref")),
+        ui::esc(&doc_title(row)),
+        ui::esc(&crate::present::usd_cents(doc_cents(row))),
+        ui::esc(&row.id)
+    )
+}
+
 fn list_main(
     csrf: &str,
     rows: &[DocRow],
@@ -390,20 +448,74 @@ fn list_main(
     for (key, label) in KINDS {
         kinds.push_str(&format!("<option value=\"{key}\">{label}</option>"));
     }
-    let mut list = String::new();
+    let mut list = String::from(
+        "<table class=\"tbl\"><thead><tr><th>Élément</th><th>Montant (USD)</th><th>Contrôle</th><th>Statut</th></tr></thead><tbody>",
+    );
+    let mut open_cents: i64 = 0;
+    let mut open_n = 0i64;
+    let mut gaps = 0i64;
     for row in rows {
+        let cents = doc_cents(row);
+        if row.status == "open" {
+            open_cents += cents;
+            open_n += 1;
+        }
+        let ai = crate::present::ctx_str(&row.extracted, "ai");
+        if ai == "warn" {
+            gaps += 1;
+        }
+        let control = if ai == "ok" {
+            crate::present::pill("Conforme", "ok")
+        } else if ai == "warn" {
+            crate::present::pill("Écart", "warn")
+        } else {
+            crate::present::pill("À examiner", "")
+        };
+        let who = crate::present::clean(crate::present::ctx_str(&row.extracted, "who"));
+        let _kind = &row.kind;
+        let title = doc_title(row);
+        let reference = {
+            let r = crate::present::ctx_str(&row.extracted, "ref");
+            if r.is_empty() {
+                crate::present::human_ref(&title)
+            } else {
+                r.to_string()
+            }
+        };
         list.push_str(&format!(
-            "<li><a href=\"/finance/{}\">{}</a> — {} — {} — {}</li>",
+            "<tr><td><a href=\"/finance/{}\"><b>{}</b></a><div class=\"faint\">{}</div></td><td class=\"num\"><b>{}</b></td><td>{}</td><td>{}</td></tr>",
             ui::esc(&row.id),
-            ui::esc(&row.label),
-            ui::esc(&row.kind),
-            ui::esc(&row.status),
-            ui::esc(&row.step),
+            ui::esc(&title),
+            ui::esc(&format!(
+                "{} · {}",
+                if who.is_empty() { reference } else { who },
+                crate::present::step_fr(&row.step)
+            )),
+            ui::esc(&crate::present::usd_cents(cents)),
+            control,
+            crate::present::status_pill(&row.status)
         ));
     }
-    if list.is_empty() {
-        list.push_str("<li>Aucun document.</li>");
+    if rows.is_empty() {
+        list.push_str("<tr><td colspan=\"4\">Aucun document.</td></tr>");
     }
+    list.push_str("</tbody></table>");
+    let first = rows.first();
+    let detail = match first {
+        Some(row) => finance_side(row),
+        None => "<div class=\"card\"><h3>Valider le montant</h3><p class=\"empty\">Aucun montant n'est proposé tant qu'un document n'est pas ouvert.</p></div>".into(),
+    };
+    let kpis = format!(
+        "<div class=\"grid g4\">{}{}{}{}</div>",
+        crate::present::kpi(
+            "À valider",
+            &crate::present::usd_cents(open_cents),
+            &format!("{open_n} éléments")
+        ),
+        crate::present::kpi("Documents ouverts", &open_n.to_string(), "en attente"),
+        crate::present::kpi("Écarts signalés", &gaps.to_string(), "à examiner"),
+        crate::present::kpi("Délai", "—", "non mesuré")
+    );
     let mut lots = String::new();
     for (id, status, amount) in batches {
         lots.push_str(&format!(
@@ -424,16 +536,15 @@ fn list_main(
         "<article class=\"sheet\"><div class=\"wrap\"><div class=\"ph\"><div><h1>Validation des montants</h1><div class=\"sub\">Comptabilité et Finance valide chaque montant en USD. Le paiement reste simulé.</div></div></div>\
 <p>Paiement simulé uniquement. Aucune passerelle n'est branchée. Les clés finance.variance.tolerance_pct, finance.reminder.days, finance.payment.provider, finance.mobile_money et finance.extraction.model restent vides tant qu'elles ne sont pas configurées.</p>\
 {alert}\
-<div class=\"grid g-fin fill-sm\"><div class=\"card\"><h3>Éléments à valider</h3><ul>{list}</ul></div>\
-<div class=\"card\"><h3>Valider le montant</h3><p>Ouvrez un élément. Comptabilité et Finance valide le montant en USD. Le paiement reste simulé.</p>\
-<p class=\"empty\">Aucun montant n'est proposé tant qu'un document n'est pas ouvert.</p></div></div>\
-<h2>Déposer un document</h2>\
+{kpis}\
+<div class=\"grid g-split\"><div class=\"card\">{list}</div><div class=\"col\">{detail}</div></div>\
+<details class=\"fold\"><summary>Déposer un document</summary><div class=\"fold-b\">\
 <form class=\"form\" method=\"post\" action=\"/finance\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"form\" value=\"document\">\
 <label>Type<select name=\"kind\">{kinds}</select></label>\
 <label>Nom de fichier (facultatif)<input name=\"filename\" maxlength=\"200\"></label>\
 <label>Texte du document<textarea name=\"source_text\" required maxlength=\"20000\"></textarea></label>\
-<button>Enregistrer</button></form>\
+<button>Enregistrer</button></form></div></details>\
 <h2>Documents</h2>\
 <h2>Lot de rémunération</h2>\
 <p>Indiquez des rémunérations déjà enregistrées, en dollars, approuvées. Le total est leur somme. Deux personnes de la comptabilité, autres que le demandeur, valident. Le virement reste simulé.</p>\

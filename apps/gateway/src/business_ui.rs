@@ -113,17 +113,23 @@ pub async fn render(
         out += &r;
     }
 
-    out += "<div class=\"card\"><h2>Projets</h2><ul>";
+    out += "<div class=\"card\"><h2>Projets</h2><table class=\"tbl\"><thead><tr><th>Projet</th><th>Statut</th><th>Montant</th></tr></thead><tbody>";
+    if projects.is_empty() {
+        out += "<tr><td colspan=\"3\">Aucun projet.</td></tr>";
+    }
     for p in &projects {
         out += &format!(
-            "<li><strong>{}</strong> — {} — {} {}</li>",
-            esc(&s_(p, "title")),
-            esc(&s_(p, "status")),
-            esc(&s_(p, "budget_amount")),
-            esc(&s_(p, "budget_currency"))
+            "<tr><td><strong>{}</strong></td><td>{}</td><td class=\"num\">{}</td></tr>",
+            esc(&crate::present::clean(&s_(p, "title"))),
+            crate::present::status_pill(&s_(p, "status")),
+            esc(&crate::present::clean(&format!(
+                "{} {}",
+                s_(p, "budget_amount"),
+                s_(p, "budget_currency")
+            )))
         );
     }
-    out += "</ul></div>";
+    out += "</tbody></table></div>";
     if role == "org_client" || op {
         out += &format!("<div class=\"card\"><h2>Nouveau projet</h2><form method=\"post\" action=\"/business/create_project\">{hidden}\
 <label>Organisation<input name=\"organizationName\" required maxlength=\"200\"></label><label>Titre<input name=\"title\" required minlength=\"3\" maxlength=\"200\"></label>\
@@ -296,21 +302,45 @@ async fn offline_page(s: &AppState, u: &rbac::AuthUser, tok: &str) -> String {
             None => Vec::new(),
         }
     };
-    let mut list = String::new();
-    if projects.is_empty() {
-        list.push_str("<p class=\"empty\">Aucun projet dans cette organisation.</p>");
+    let ids: Vec<String> = projects.iter().map(|(id, _, _)| id.clone()).collect();
+    let tasks: Vec<(String, String, String)> = if ids.is_empty() {
+        Vec::new()
     } else {
-        list.push_str("<ul>");
-        for (id, title, status) in &projects {
-            list.push_str(&format!(
-                "<li><strong>{}</strong> — {} <span class=\"muted\">{}</span></li>",
-                esc(title),
-                esc(status),
-                esc(id)
-            ));
-        }
-        list.push_str("</ul>");
+        sqlx::query_as(
+            "SELECT title, status, language_code FROM business_tasks WHERE project_id = ANY($1) ORDER BY created_at DESC LIMIT 8",
+        )
+        .bind(&ids)
+        .fetch_all(&s.pool)
+        .await
+        .unwrap_or_default()
+    };
+    let mut list = String::from(
+        "<table class=\"tbl\"><thead><tr><th>Projet</th><th>Statut</th></tr></thead><tbody>",
+    );
+    if projects.is_empty() {
+        list.push_str("<tr><td colspan=\"2\">Aucun projet.</td></tr>");
     }
+    for (_, title, status) in &projects {
+        list.push_str(&format!(
+            "<tr><td><strong>{}</strong></td><td>{}</td></tr>",
+            esc(&crate::present::clean(title)),
+            crate::present::status_pill(status)
+        ));
+    }
+    list.push_str("</tbody></table>");
+    let mut task_html = String::from("<table class=\"tbl\"><thead><tr><th>Tâche</th><th>Langue</th><th>Statut</th></tr></thead><tbody>");
+    if tasks.is_empty() {
+        task_html.push_str("<tr><td colspan=\"3\">Aucune tâche.</td></tr>");
+    }
+    for (title, status, language) in &tasks {
+        task_html.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td></tr>",
+            esc(&crate::present::clean(title)),
+            esc(language),
+            crate::present::status_pill(status)
+        ));
+    }
+    task_html.push_str("</tbody></table>");
     let csrf = crypto::derive_csrf_token(&s.cfg.session_secret, tok);
     crate::ui::app_page(
         u,
@@ -319,10 +349,11 @@ async fn offline_page(s: &AppState, u: &rbac::AuthUser, tok: &str) -> String {
         &format!(
             "<div class=\"card\"><h1>SOLOB Business</h1><p>Espace de {} ({}). Paiements : sandbox uniquement, aucun virement réel.</p>\
 <p class=\"note\">Le service Business n'est pas joignable. Les dossiers déjà enregistrés restent lisibles.</p></div>\
-<div class=\"grid g2 fill-sm\"><div class=\"card\"><h2>Projets</h2>{list}</div>\
-<div class=\"card\"><h2>Tâches</h2><p>Les tâches et les rapports de livraison s'ouvrent avec le service Business.</p></div></div>",
-            esc(&u.full_name),
-            esc(&u.role)
+<div class=\"grid g3\"><div class=\"card\"><h2>Projets</h2>{list}</div>\
+<div class=\"card\"><h2>Tâches</h2>{task_html}</div>\
+<div class=\"card\"><h2>Rapports de livraison</h2><p class=\"empty\">Aucun rapport pour l'instant.</p></div></div>",
+            crate::present::esc_clean(&u.full_name),
+            esc(crate::present::role_fr(&u.role))
         ),
     )
 }

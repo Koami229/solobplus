@@ -316,6 +316,16 @@ td{padding:11px 12px;border-bottom:1px solid var(--line);font-size:13px}
   #contenu.enter>*{animation:none}
 }
 .brand img.mark{height:44px;width:auto}
+details.fold{border:1px solid var(--line);border-radius:12px;background:var(--surf)}
+details.fold summary{cursor:pointer;font-weight:600;padding:12px 16px;list-style:none}
+details.fold summary::-webkit-details-marker{display:none}
+details.fold .fold-b{padding:0 16px 16px}
+.g-split{grid-template-columns:1.5fr 1fr}
+.course>div{flex:1}
+.course .cv.amber{background:linear-gradient(135deg,#F59E0B,#EA580C)}
+.course .cv.violet{background:linear-gradient(135deg,#8B5CF6,#C084FC)}
+.course .cv.indigo{background:linear-gradient(135deg,#6366F1,#8B5CF6)}
+.hero-card .line b.num{margin-left:8px;font-variant-numeric:tabular-nums}
 .brandlock{gap:10px}
 .login .l .muted,.login .l .faint{color:#D7DEF5}
 html.intro-lock,html.intro-lock body{overflow:hidden}

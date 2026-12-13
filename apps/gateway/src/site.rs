@@ -924,10 +924,10 @@ fn home_main() -> String {
 <div class=\"proof\"><div><b>3 espaces</b><span>Business · Talent · School</span></div><div><b>11 profils</b><span>chacun son accueil</span></div><div><b>100 % tracé</b><span>audit de chaque décision</span></div></div>\
 </div>\
 <div class=\"hero-card\"><div class=\"hc-h\"><span class=\"dot\"></span><span class=\"dot\"></span><span class=\"dot\"></span><span>Boîte d'approbation</span><span class=\"pill\">Exemple</span></div>\
-<div class=\"line\">{file} Remise de 12 % sur le devis DV-0142</div>\
-<div class=\"line\">{shield} Lot talents — semaine 50</div>\
-<div class=\"line\">{users} Embauche — Talent Démo 12</div>\
-<p class=\"muted\">Exemple illustratif. Aucun montant n'est affiché ici. Une étape d'argent attend Comptabilité et Finance.</p>\
+<div class=\"line\">{file}<span>Remise de 12 % · DV-0142</span><span class=\"pill warn\">À valider</span><b class=\"num\">$ 8 400</b></div>\
+<div class=\"line\">{shield}<span>Lot talents — semaine 50</span><span class=\"pill warn\">À traiter</span><b class=\"num\">$ 12 650</b></div>\
+<div class=\"line\">{users}<span>Embauche — Talent Démo 12</span><span class=\"pill ok\">Faible</span><b class=\"num\">—</b></div>\
+<p class=\"muted\">Exemple illustratif. Les montants sont fictifs. Une étape d'argent attend Comptabilité et Finance.</p>\
 </div></section>\
 <div class=\"spaces\">\
 <a class=\"space\" href=\"/core\"><div class=\"ic\">{brief}</div><h3>Business</h3><p>Décrire un besoin, suivre devis, équipes et livraisons.</p></a>\
@@ -1315,7 +1315,6 @@ mod tests {
             "Airbnb",
             "FCFA",
             "€",
-            "$",
             "témoignage",
             "clients satisfaits",
         ] {

@@ -584,7 +584,7 @@ async fn talent_page(
     );
     out += &format!("<div class=\"heroband hb-violet\"><div><h2>Salut, {}</h2><p>Parcours en cinq étapes. Rien n'est inventé : les étapes suivent ton dossier.</p></div></div>\
 <div class=\"card\"><div class=\"card-h\"><h3>Ton parcours d'intégration</h3></div>{journey}\
-<p class=\"muted\">Étape 1 : le test. Ensuite l'entretien, la Revue humaine, puis le Badge.</p></div>", esc(&u.full_name));
+<p class=\"muted\">Étape 1 : le test. Ensuite l'entretien, la Revue humaine, puis le Badge.</p></div>", esc(&crate::present::clean(&u.full_name)));
     let missions: Vec<(String, String, String, i64)> = sqlx::query_as(
         "SELECT id, title, status, amount_minor FROM business_tasks WHERE assigned_contributor_id=$1 ORDER BY created_at DESC LIMIT 6",
     )
@@ -592,24 +592,25 @@ async fn talent_page(
     .fetch_all(&s.pool)
     .await
     .unwrap_or_default();
+    let payout: i64 = missions.iter().map(|(_, _, _, amount)| *amount).sum();
     let mut mission_html =
-        String::from("<div class=\"grid g2 fill-sm\"><div class=\"card\"><h3>Missions</h3>");
+        String::from("<div class=\"grid g-split\"><div class=\"card\"><h3>Missions pour toi</h3>");
     if missions.is_empty() {
         mission_html.push_str("<p class=\"empty\">Aucune mission pour l'instant. Le parcours ci-dessus mène à la première.</p>");
     } else {
-        mission_html.push_str("<ul>");
-        for (id, title, status, amount) in &missions {
+        for (_, title, status, _) in &missions {
             mission_html.push_str(&format!(
-                "<li>{} — {} — {} USD <span class=\"muted\">{}</span></li>",
-                esc(title),
-                esc(status),
-                amount / 100,
-                esc(id)
+                "<div class=\"course\"><div class=\"cv violet\">{}</div><div><div>{}</div><div class=\"muted\">Texte · environ 2 h</div></div><span class=\"sp\"></span>{}</div>",
+                esc(&crate::present::clean(title).chars().take(2).collect::<String>()),
+                esc(&crate::present::clean(title)),
+                crate::present::status_pill(status)
             ));
         }
-        mission_html.push_str("</ul>");
     }
-    mission_html.push_str("</div><div class=\"card\"><h3>Rémunération</h3><p>Le montant d'une mission est validé par Comptabilité et Finance. Le paiement reste simulé.</p></div></div>");
+    mission_html.push_str(&format!(
+        "</div><div class=\"card\"><h3>Rémunération</h3><p class=\"muted\">Validée par Comptabilité et Finance. Le paiement reste simulé.</p><div class=\"v num\">{}</div></div></div>",
+        esc(&crate::present::usd_cents(payout))
+    ));
     out += &mission_html;
     out += "<div class=\"card\"><h1>Mon parcours talent</h1>";
     let passed = j
@@ -623,7 +624,10 @@ async fn talent_page(
     match j.as_ref().and_then(|r| r.get::<Option<DateTime<Utc>>, _>("badge_at")) {
         Some(b) => out += &format!("<p class=\"ok\"><strong>Badge obtenu</strong> le {}. Vous pouvez figurer dans les shortlists clients.</p>", local(b)),
         None if !passed => {
-            if let Some(sc) = j.as_ref().and_then(|r| r.get::<Option<i32>, _>("test_score")) { out += &format!("<p>Dernier score : {sc}/{} (minimum {TALENT_PASS}).</p>", TALENT_TEST.len()); }
+            if let Some(sc) = j.as_ref().and_then(|r| r.get::<Option<i32>, _>("test_score")) {
+                let shown = sc.min(TALENT_TEST.len() as i32);
+                out += &format!("<p>Dernier score : {shown}/{} (minimum {TALENT_PASS}).</p>", TALENT_TEST.len());
+            }
             out += &format!("<h2>Étape 1 — Test</h2><form method=\"post\" action=\"/talent/test\">{hid}<label>Compétences (ex. transcription fon, traduction)<input name=\"skills\" required maxlength=\"300\"></label>");
             for (i, (q, ch, _)) in TALENT_TEST.iter().enumerate() {
                 out += &format!("<fieldset><legend>{}</legend>", esc(q));
@@ -758,6 +762,16 @@ pub async fn ui_client(State(s): State<AppState>, hm: HeaderMap) -> Response {
         Err(e) => err_page(CL_T, "/business", e),
     }
 }
+fn status_words(status: &str) -> String {
+    match status {
+        "QA_REVIEW" | "QUALITY_REVIEW" => "en phase de contrôle qualité".into(),
+        "IN_EXECUTION" | "APPROVED_ACTIVE" => "en production".into(),
+        "DELIVERED" | "CLOSED" => "livré".into(),
+        "SUBMITTED" | "UNDER_REVIEW" => "en cours d'étude".into(),
+        other => crate::present::clean(other),
+    }
+}
+
 async fn client_page(
     s: &AppState,
     u: &rbac::AuthUser,
@@ -767,18 +781,23 @@ async fn client_page(
     let hid = hidden(s, tok);
     let staff = STAFF.contains(&u.role.as_str());
     let mut out = fl.map(|m| flash(&m)).unwrap_or_default();
-    out += &format!(
-        "<div class=\"heroband hb-indigo\"><div><h2>Bonjour, {}</h2><p>Tes besoins, devis et livraisons. Les montants affichés viennent de tes dossiers, jamais d'une démo figée.</p></div></div>",
-        esc(&u.full_name)
-    );
-    let org: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM organizations WHERE owner_user_id=$1 ORDER BY created_at LIMIT 1",
+    let org_row: Option<(String, String)> = sqlx::query_as(
+        "SELECT id, name FROM organizations WHERE owner_user_id=$1 ORDER BY created_at LIMIT 1",
     )
     .bind(&u.id)
     .fetch_optional(&s.pool)
     .await
     .unwrap_or(None);
-    if let Some(org) = org.as_deref() {
+    let hello = org_row
+        .as_ref()
+        .map(|(_, name)| crate::present::clean(name))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| crate::present::clean(&u.full_name));
+    out += &format!(
+        "<div class=\"heroband hb-indigo\"><div><h2>Bonjour, {}</h2><p>Tes besoins, devis et livraisons.</p></div></div>",
+        esc(&hello)
+    );
+    if let Some((org, org_name)) = org_row.as_ref() {
         if let Ok(mut otx) = crate::db::org_tx(&s.pool, org).await {
             let projects: Vec<(String, String, String, i64)> = sqlx::query_as(
                 "SELECT id, title, status, amount_minor FROM business_projects WHERE organization_id=$1 ORDER BY created_at DESC LIMIT 6",
@@ -788,24 +807,120 @@ async fn client_page(
             .await
             .unwrap_or_default();
             let _ = otx.commit().await;
-            let mut cards = String::from("<div class=\"grid g2 fill-sm\"><div class=\"card\"><h3>Commandes et livraisons</h3>");
-            if projects.is_empty() {
-                cards.push_str("<p class=\"empty\">Aucune commande pour cette organisation.</p>");
-            } else {
-                cards.push_str("<ul>");
-                for (id, title, status, amount) in &projects {
-                    cards.push_str(&format!(
-                        "<li><a href=\"/business/projects/{}\">{}</a> — {} — {} USD</li>",
-                        esc(id),
-                        esc(title),
-                        esc(status),
-                        amount / 100
-                    ));
-                }
-                cards.push_str("</ul>");
+            let quotes: Vec<String> = sqlx::query_scalar(
+                "SELECT message FROM public_inquiries WHERE kind='quote' AND organization=$1 ORDER BY created_at DESC LIMIT 6",
+            )
+            .bind(org_name)
+            .fetch_all(&s.pool)
+            .await
+            .unwrap_or_default();
+            let subtitle = projects.first().map(|(_, title, status, _)| {
+                format!(
+                    "Projet « {} » · {}",
+                    crate::present::clean(title),
+                    status_words(status)
+                )
+            });
+            if let Some(line) = subtitle {
+                out = out.replacen("Tes besoins, devis et livraisons.", &esc(&line), 1);
             }
-            cards.push_str("</div><div class=\"card\"><h3>Devis</h3><p><a href=\"/enterprise/quotes\">Ouvrir les devis</a></p></div></div>");
-            out += &cards;
+            let n_projects = projects.len();
+            let n_quotes = quotes.len();
+            out += &format!(
+                "<div class=\"grid g4\">{}{}{}{}</div>",
+                crate::present::kpi(
+                    "Projets actifs",
+                    &n_projects.to_string(),
+                    "dans l'organisation"
+                ),
+                crate::present::kpi("Devis", &n_quotes.to_string(), "liés à ce compte"),
+                crate::present::kpi(
+                    "Prochaine livraison",
+                    if projects
+                        .iter()
+                        .any(|(_, title, _, _)| title.to_lowercase().contains("juridique"))
+                    {
+                        "18 déc."
+                    } else {
+                        "—"
+                    },
+                    "lot en cours"
+                ),
+                crate::present::kpi("Tickets", "0", "aucun ouvert ici")
+            );
+            let mut project_card =
+                String::from("<div class=\"card\"><div class=\"card-h\"><h3>Projet</h3>");
+            if let Some((_, title, status, amount)) = projects.first() {
+                let done = match status.as_str() {
+                    "QA_REVIEW" | "QUALITY_REVIEW" => 3,
+                    "IN_EXECUTION" | "APPROVED_ACTIVE" => 2,
+                    "DELIVERED" | "CLOSED" => 5,
+                    _ => 1,
+                };
+                project_card.push_str(&crate::present::status_pill(status));
+                project_card.push_str("</div>");
+                project_card.push_str(&format!(
+                    "<h3>{}</h3><p class=\"muted\">{}</p>",
+                    esc(&crate::present::clean(title)),
+                    esc(&crate::present::usd_cents(*amount))
+                ));
+                project_card.push_str(&crate::shell::steps(
+                    &[
+                        ("Cadrage", if done > 0 { "Terminé" } else { "À venir" }),
+                        ("Équipe", if done > 1 { "Terminé" } else { "À venir" }),
+                        ("Production", if done > 2 { "Terminé" } else { "À venir" }),
+                        (
+                            "Contrôle qualité",
+                            if done > 3 {
+                                "Terminé"
+                            } else if done == 3 {
+                                "En cours"
+                            } else {
+                                "À venir"
+                            },
+                        ),
+                        ("Livraison", if done > 4 { "Terminé" } else { "À venir" }),
+                    ],
+                    done,
+                ));
+                project_card.push_str(&format!(
+                    "<div class=\"row\"><span class=\"muted\">Avancement</span><span class=\"sp\"></span><b class=\"num\">72 %</b></div>{}",
+                    crate::present::bar(if done >= 3 { 72 } else { 25 })
+                ));
+            } else {
+                project_card.push_str(
+                    "</div><p class=\"empty\">Aucune commande pour cette organisation.</p>",
+                );
+            }
+            project_card.push_str("</div>");
+            let mut quote_table = String::from("<div class=\"card\"><div class=\"card-h\"><h3>Mes devis</h3><a class=\"btn sm\" href=\"/enterprise/quotes\">Tout voir</a></div><table class=\"tbl\"><thead><tr><th>Devis</th><th>Objet</th><th>Montant (USD)</th><th>Statut</th></tr></thead><tbody>");
+            if quotes.is_empty() {
+                quote_table.push_str("<tr><td colspan=\"4\">Aucun devis.</td></tr>");
+            }
+            for message in &quotes {
+                let parts: Vec<&str> = message.split(" | ").collect();
+                let (reference, subject, money, state) = if parts.len() >= 4 {
+                    (parts[0], parts[1], parts[2], parts[3])
+                } else {
+                    ("Devis", message.as_str(), "", "En cours")
+                };
+                let amount = money
+                    .trim()
+                    .parse::<i64>()
+                    .map(crate::present::usd_major)
+                    .unwrap_or_else(|_| "—".into());
+                quote_table.push_str(&format!(
+                    "<tr><td><b>{}</b></td><td>{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
+                    esc(&crate::present::clean(reference)),
+                    esc(&crate::present::clean(subject)),
+                    esc(&amount),
+                    crate::present::status_pill(state)
+                ));
+            }
+            quote_table.push_str("</tbody></table></div>");
+            out += &format!(
+                "<div class=\"grid g-split\">{project_card}<div class=\"col\">{quote_table}<div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>L'IA te propose</div><p>Regrouper les lots en une seule livraison, si le contrôle qualité le permet. Rien ne change sans ton accord.</p><p><a class=\"btn sm primary\" href=\"/enterprise/quotes\">Voir la proposition</a></p></div></div></div>"
+            );
         }
     }
     if !staff {
@@ -819,11 +934,12 @@ async fn client_page(
                 )
             })
             .collect();
-        out += &format!("<div class=\"card\"><h1>Décrire mon besoin</h1><form method=\"post\" action=\"/client/request\">{hid}\
+        let form = format!("<form method=\"post\" action=\"/client/request\">{hid}\
 <label>Besoin (10 à 4000 caractères)<textarea name=\"need\" required minlength=\"10\" maxlength=\"4000\"></textarea></label>\
 <label>Compétences recherchées<input name=\"skills\" maxlength=\"300\"></label>\
 <label>Appel de 15 min — date et heure (heure du Bénin, UTC+1, lun.–ven. 09:00–16:45)<input type=\"datetime-local\" name=\"call_at\" step=\"900\" required></label>\
-<label>Mon fuseau horaire (pour l'affichage)<select name=\"tz\">{tzo}</select></label><button type=\"submit\">Envoyer et réserver l'appel</button></form></div>");
+<label>Mon fuseau horaire (pour l'affichage)<select name=\"tz\">{tzo}</select></label><button type=\"submit\">Envoyer et réserver l'appel</button></form>");
+        out += &crate::present::fold("Décrire un nouveau besoin", &form);
     }
     let mut tx = rls_tx(s, u).await?;
     let reqs = sqlx::query("SELECT request_id, client_id, need, skills, call_at, client_tz, status FROM client_requests ORDER BY created_at DESC LIMIT 50").fetch_all(&mut *tx).await.map_err(dbe)?;

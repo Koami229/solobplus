@@ -182,8 +182,8 @@ async fn centre(
         timeline.push_str(&format!(
             "<li>{} — {} — {}</li>",
             ui::esc(&key),
-            ui::esc(&step),
-            ui::esc(&status)
+            crate::present::step_fr(&step),
+            crate::present::status_pill(&status)
         ));
     }
     let mut failed = String::new();
@@ -217,7 +217,7 @@ async fn centre(
         for (role_name, n) in &role_rows {
             role_table.push_str(&format!(
                 "<tr><td>{}</td><td class=\"num\">{}</td><td><code>{}</code></td></tr>",
-                ui::esc(role_name),
+                ui::esc(crate::present::role_fr(role_name)),
                 n,
                 ui::esc(crate::shell::home_for(role_name))
             ));

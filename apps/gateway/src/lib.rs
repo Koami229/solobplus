@@ -18,6 +18,7 @@ pub mod http;
 pub mod launch_ui;
 pub mod observe;
 pub mod ops_ui;
+pub mod present;
 pub mod quotes_ui;
 pub mod rate_limit;
 pub mod rbac;

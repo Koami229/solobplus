@@ -521,12 +521,27 @@ fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
             _ => i,
         };
         counts[i] += 1;
+        let money = row
+            .context
+            .get("amount_minor")
+            .and_then(|v| v.as_i64())
+            .map(crate::present::usd_cents)
+            .unwrap_or_else(|| "—".into());
+        let party = crate::present::clean(
+            row.context
+                .get("party")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(who),
+        );
+        let label = crate::present::display_title(title, "Opportunité");
         buckets[i].push_str(&format!(
-            "<a class=\"deal\" href=\"/ventes/{}\"><div><strong>{}</strong></div><div class=\"muted\">{}</div><div class=\"muted\">{}</div></a>",
+            "<a class=\"deal\" href=\"/ventes/{}\"><div><strong>{}</strong></div><div class=\"muted\">{}</div><div class=\"row\"><span class=\"num\">{}</span><span class=\"sp\"></span>{}</div></a>",
             ui::esc(&row.id),
-            ui::esc(title),
-            ui::esc(&row.step),
-            ui::esc(&row.status)
+            ui::esc(&party),
+            ui::esc(&label),
+            ui::esc(&money),
+            crate::present::status_pill(if stage.is_empty() { row.status.as_str() } else { stage })
         ));
     }
     let mut items = String::from("<div class=\"kan\">");
@@ -550,11 +565,18 @@ fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
         .map(|c| format!("<option>{}</option>", ui::esc(c)))
         .collect();
     let n = rows.len();
+    let qualified = counts[0];
+    let proposed = counts[1];
+    let won = counts[3];
     format!(
         "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Ventes</p><h1>Demandes</h1>{err}\
 <p class=\"lede\">L'écriture propose. Une personne approuve le brouillon. La comptabilité approuve le montant en cents USD. L'envoi est un clic séparé. Aucun seuil de montant.</p>\
-<div class=\"grid g4\"><div class=\"card kpi\"><div class=\"l\">Dossiers</div><div class=\"v num\">{n}</div><div class=\"d\">opportunités réelles</div></div></div>\
+<div class=\"grid g4\"><div class=\"card kpi\"><div class=\"l\">Dossiers</div><div class=\"v num\">{n}</div><div class=\"d\">opportunités</div></div>\
+<div class=\"card kpi\"><div class=\"l\">Qualifiés</div><div class=\"v num\">{qualified}</div><div class=\"d\">premier contact</div></div>\
+<div class=\"card kpi\"><div class=\"l\">En proposition</div><div class=\"v num\">{proposed}</div><div class=\"d\">devis à préparer</div></div>\
+<div class=\"card kpi\"><div class=\"l\">Gagnés</div><div class=\"v num\">{won}</div><div class=\"d\">clos</div></div></div>\
 {items}\
+<details class=\"fold\"><summary>Nouvelle opportunité</summary><div class=\"fold-b\">\
 <h2>Saisie SOLOB+ Closer</h2>\
 <p class=\"note\">Un prospect saisi ici ouvre le même parcours qu'une demande de contact. Aucun client n'est inventé.</p>\
 <form class=\"form\" method=\"post\" action=\"/ventes\">\
@@ -567,7 +589,7 @@ fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
 <label>Volume déclaré, si indiqué<input name=\"volume\" maxlength=\"120\"></label>\
 <label>Catégorie<select name=\"category\">{options}</select></label>\
 <label>Message<textarea name=\"message\" required minlength=\"8\" maxlength=\"4000\"></textarea></label>\
-<button class=\"btn\" type=\"submit\">Ouvrir le dossier</button></form></div></article>",
+<button class=\"btn\" type=\"submit\">Ouvrir le dossier</button></form></div></details></div></article>",
         ui::esc(csrf)
     )
 }

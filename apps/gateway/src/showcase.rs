@@ -13,6 +13,10 @@ pub async fn seed(pool: &PgPool) -> Result<(), sqlx::Error> {
         staff_on(&mut tx).await?;
         exec(&mut tx, JOURNEY).await?;
     }
+    exec(&mut tx, ENRICH).await?;
+    if present(&mut tx, "public.ai_review_items").await? {
+        exec(&mut tx, REVIEW).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -205,8 +209,103 @@ ON CONFLICT (id) DO NOTHING;
 "#;
 
 const JOURNEY: &str = r#"
-INSERT INTO talent_journeys (user_id, skills, test_score)
-SELECT id, 'annotation texte', 12
+INSERT INTO talent_journeys (user_id, skills)
+SELECT id, 'annotation texte'
 FROM users WHERE email = 'talent.fifame@synthetic.solob.local'
 ON CONFLICT (user_id) DO NOTHING;
+
+UPDATE talent_journeys SET test_score = NULL
+WHERE test_score = 12 AND test_passed_at IS NULL
+  AND user_id IN (SELECT id FROM users WHERE email = 'talent.fifame@synthetic.solob.local');
+"#;
+
+const ENRICH: &str = r#"
+UPDATE workflow_runs SET created_at = now() - interval '0 days' WHERE id = 'flw_demo_remise';
+UPDATE workflow_runs SET created_at = now() - interval '1 day' WHERE id = 'flw_demo_pay';
+UPDATE workflow_runs SET created_at = now() - interval '2 days' WHERE id = 'flw_demo_hire';
+UPDATE workflow_runs SET created_at = now() - interval '3 days' WHERE id = 'flw_demo_po';
+UPDATE workflow_runs SET created_at = now() - interval '4 days' WHERE id = 'flw_demo_deal_b';
+UPDATE workflow_runs SET created_at = now() - interval '5 days' WHERE id = 'flw_demo_deal_f';
+
+UPDATE workflow_runs SET context = '{"ref":"APR-0142","title":"Remise de 12 % sur le devis DV-0142","summary":"Entreprise Démo A demande une remise de 12 % sur un lot d''annotation de 3 000 tâches.","ai":"Remise dans le plafond de 15 %. Marge restante estimée à 31 %, au-dessus du seuil de 25 %. Je propose d''approuver.","confidence":94,"risk":"Faible","amount_minor":840000,"kind":"Devis","by":"Commercial Démo","stage":"negociation","rules":[{"ok":true,"text":"R-12 · Remise inférieure ou égale à 15 % du tarif"},{"ok":true,"text":"R-07 · Marge brute au-dessus du seuil"},{"ok":false,"text":"R-21 · Montant élevé : validation humaine obligatoire"}],"audit":[{"text":"Proposition générée par l''IA","when":"il y a 12 min","ai":true},{"text":"Règles évaluées","when":"il y a 12 min","ai":false},{"text":"Demande créée par Commercial Démo","when":"il y a 35 min","ai":false}]}'::jsonb WHERE id = 'flw_demo_remise';
+
+UPDATE workflow_runs SET context = '{"ref":"PAY-3101","title":"Paiement du lot talents — semaine 50","summary":"Lot de 24 paiements pour les tâches validées de la semaine 50.","ai":"23 paiements conformes. 1 écart détecté (tâches comptées en double). Je propose d''approuver le lot après correction.","confidence":88,"risk":"Moyen","amount_minor":1265000,"kind":"Paiement","by":"Comptable Démo","rules":[{"ok":true,"text":"R-30 · Tâches relues"},{"ok":false,"text":"R-33 · 1 écart à corriger"}],"audit":[{"text":"Contrôle de l''IA","when":"il y a 20 min","ai":true},{"text":"Lot ouvert par Comptable Démo","when":"il y a 1 h","ai":false}]}'::jsonb WHERE id = 'flw_demo_pay';
+
+UPDATE workflow_runs SET context = '{"ref":"APR-0144","title":"Embauche — Talent Démo 12","summary":"Candidature pour l''annotation juridique. Test à 87 %.","ai":"Profil cohérent avec la mission. Je propose d''activer le compte.","confidence":91,"risk":"Faible","kind":"Embauche","by":"Recruteuse Démo","language_code":"fon","language_verified":true,"score_percent":87,"name":"Talent Démo 12","mission":"Annotation texte — fon / français","stage_label":"Entretien","rules":[{"ok":true,"text":"R-40 · Test au-dessus du seuil"},{"ok":true,"text":"R-42 · Aucun conflit déclaré"}],"audit":[{"text":"Présélection proposée","when":"il y a 1 h","ai":true}]}'::jsonb WHERE id = 'flw_demo_hire';
+
+UPDATE workflow_runs SET context = '{"ref":"BC-0071","title":"Bon de commande — licences d''outils internes","summary":"Renouvellement de licences pour l''équipe interne.","ai":"Fournisseur déjà référencé. Je propose d''approuver.","confidence":86,"risk":"Faible","amount_minor":235000,"kind":"Achat","by":"Agent Démo","rules":[{"ok":true,"text":"R-50 · Fournisseur référencé"},{"ok":true,"text":"R-52 · Budget disponible"}],"audit":[{"text":"Demande enregistrée","when":"hier","ai":false}]}'::jsonb WHERE id = 'flw_demo_po';
+
+UPDATE workflow_runs SET context = '{"ref":"DV-0140","title":"Données vocales — fon","summary":"Opportunité Entreprise Démo B.","ai":"Envoyer le devis détaillé cette semaine.","confidence":82,"risk":"Faible","amount_minor":2280000,"kind":"Devis","by":"Commercial Démo","stage":"proposition","party":"Entreprise Démo B"}'::jsonb WHERE id = 'flw_demo_deal_b';
+
+UPDATE workflow_runs SET context = '{"ref":"DV-0139","title":"Pilote 2 semaines","summary":"Opportunité gagnée, Entreprise Démo F.","ai":"Dossier clos. Le devis a été accepté.","confidence":96,"risk":"Faible","amount_minor":420000,"kind":"Devis","by":"Commercial Démo","stage":"gagne","party":"Entreprise Démo F"}'::jsonb WHERE id = 'flw_demo_deal_f';
+
+UPDATE finance_documents SET source_text = 'Lot talents, semaine 50',
+  extracted = '{"title":"Lot talents · semaine 50","ref":"PAY-3101","who":"24 talents","lines":[["Tâches validées (24 talents)",1269500],["Correction doublon",-4500]],"note":"1 écart (doublon de tâches)","ai":"warn"}'::jsonb
+WHERE id = 'fin_demo_pay';
+
+INSERT INTO finance_documents (id, kind, source_text, submitted_by, status, extracted)
+SELECT 'fin_demo_fac_a', 'receivable', 'Facture Entreprise Démo A', u.id, 'open',
+ '{"title":"Facture · Entreprise Démo A","ref":"FAC-2208","who":"Entreprise Démo A","lines":[["Annotation, 3 000 tâches",954500],["Remise 12 %",-114500]],"note":"Conforme au devis DV-0142","ai":"ok"}'::jsonb
+FROM users u WHERE u.email = 'finance.aya@synthetic.solob.local'
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO finance_documents (id, kind, source_text, submitted_by, status, extracted)
+SELECT 'fin_demo_fac_f', 'receivable', 'Facture Entreprise Démo F', u.id, 'open',
+ '{"title":"Facture · Entreprise Démo F","ref":"FAC-2209","who":"Entreprise Démo F","lines":[["Pilote 2 semaines",420000]],"note":"Conforme au devis DV-0139","ai":"ok"}'::jsonb
+FROM users u WHERE u.email = 'finance.aya@synthetic.solob.local'
+ON CONFLICT (id) DO NOTHING;
+
+UPDATE support_tickets SET source_text = 'TK-0381 — Retard de livraison sur un lot. Entreprise Démo B. Priorité haute.'
+WHERE id = 'tkt_demo_0381';
+
+INSERT INTO support_tickets (id, submitted_by, source_text, status)
+SELECT 'tkt_demo_0380', u.id, 'TK-0380 — Accès au portail client. Entreprise Démo A. Priorité moyenne.', 'open'
+FROM users u WHERE u.email = 'support.mawuli@synthetic.solob.local'
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO support_tickets (id, submitted_by, source_text, status)
+SELECT 'tkt_demo_0375', u.id, 'TK-0375 — Export des données annotées. Entreprise Démo D. Priorité basse.', 'closed'
+FROM users u WHERE u.email = 'support.mawuli@synthetic.solob.local'
+ON CONFLICT (id) DO NOTHING;
+
+UPDATE purchase_requests SET source_text = 'BC-0071 — Licences d''outils internes. Fournisseur Démo X.'
+WHERE id = 'pur_demo_po';
+
+INSERT INTO public_inquiries (id, kind, service, full_name, email, organization, message, origin, country, volume_text, languages, skills)
+VALUES
+('inq_demo_q139', 'quote', 'core', 'Entreprise Démo F', 'demo.f@synthetic.solob.local', 'Entreprise Démo F',
+ 'DV-0139 | Pilote 2 semaines | 4200 | Accepté', 'closer', 'BJ', '', 'français', ''),
+('inq_demo_q142', 'quote', 'core', 'Entreprise Démo A', 'demo.a@synthetic.solob.local', 'Entreprise Démo A',
+ 'DV-0142 | Lot annotation 3 000 tâches | 8400 | À valider', 'closer', 'BJ', '3000 tâches', 'français', ''),
+('inq_demo_c22', 'talent', 'staffing', 'Candidat Démo 22', 'demo.c22@synthetic.solob.local', 'Cotonou',
+ 'Candidature de démonstration, relecture juridique, test à 92 %.', 'talent', 'BJ', '', 'français', 'relecture')
+ON CONFLICT (id) DO NOTHING;
+
+UPDATE public_inquiries SET message = 'DV-0142 | Lot annotation 3 000 tâches | 8400 | À valider', organization = 'Entreprise Démo A' WHERE id = 'inq_demo_remise';
+
+UPDATE school_learning_activities SET summary = 'Algorithmique · Module 6 / 10 · 60 %' WHERE id = 'act_demo_algo';
+UPDATE school_learning_activities SET summary = 'Statistiques · Module 7 / 9 · 78 %' WHERE id = 'act_demo_stats';
+UPDATE school_exercise_submissions SET overall_feedback = 'Copie pré-corrigée. À valider par l''enseignant.' WHERE id = 'sub_demo_stats';
+
+INSERT INTO school_learning_activities (id, user_id, activity_type, summary, duration_seconds, progress_delta, metadata_json)
+SELECT 'act_demo_net', u.id, 'COURSE', 'Réseaux et infrastructures · Module 4 / 8 · 50 %', 0, 50, '{}'::jsonb
+FROM users u WHERE u.email = 'student.amina@synthetic.solob.local'
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO school_learning_activities (id, user_id, activity_type, summary, duration_seconds, progress_delta, metadata_json)
+SELECT 'act_demo_en', u.id, 'COURSE', 'Anglais technique · Module 2 / 6 · 33 %', 0, 33, '{}'::jsonb
+FROM users u WHERE u.email = 'student.amina@synthetic.solob.local'
+ON CONFLICT (id) DO NOTHING;
+"#;
+
+const REVIEW: &str = r#"
+INSERT INTO ai_reviewer_profiles (user_id, languages, is_active)
+SELECT id, ARRAY['fr','fon'], TRUE FROM users WHERE email = 'reviewer.kossi@synthetic.solob.local'
+ON CONFLICT (user_id) DO NOTHING;
+
+INSERT INTO ai_review_items (item_id, kind, language, source_ref, payload, status) VALUES
+('rev_demo_q1', 'question', 'fr', 'demo:arbres', '{"title":"Arbres binaires — question 3","question":"Combien de fils maximum a un nœud ?"}'::jsonb, 'pending'),
+('rev_demo_q2', 'explanation', 'fr', 'demo:infixe', '{"title":"Parcours infixe","explanation":"Gauche, nœud, droite."}'::jsonb, 'pending'),
+('rev_demo_q3', 'correction', 'fon', 'demo:annotation', '{"title":"Annotation fon — extrait 12","correction":"À relire."}'::jsonb, 'in_review')
+ON CONFLICT (item_id) DO NOTHING;
 "#;
