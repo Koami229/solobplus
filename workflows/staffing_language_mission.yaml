@@ -1,11 +1,27 @@
 key: staffing_language_mission
-version: 2
+version: 3
 start: intake
 steps:
   - key: intake
     type: action
     kind: system
     handler: intake
+    to: draft_offer
+  - key: draft_offer
+    type: ia
+    kind: system
+    handler: draft_offer
+    to: offer_review
+  - key: offer_review
+    type: humain
+    kind: human
+    transitions:
+      - {to: screen, when: offer_ready}
+      - {to: notify_rejection, when: rejected}
+  - key: screen
+    type: regle
+    kind: system
+    handler: screen_candidate
     to: assign_test
   - key: assign_test
     type: action
@@ -23,20 +39,44 @@ steps:
     kind: system
     handler: score_language_test
     transitions:
-      - {to: human_review, when: language_passed}
+      - {to: test_review, when: language_passed}
       - {to: assign_test, when: retake_available}
       - {to: notify_rejection}
+  - key: test_review
+    type: humain
+    kind: human
+    transitions:
+      - {to: interview, when: test_copy_reviewed}
+      - {to: notify_rejection, when: rejected}
+  - key: interview
+    type: humain
+    kind: human
+    transitions:
+      - {to: human_review, when: interview_ready}
+      - {to: notify_rejection, when: rejected}
   - key: human_review
     type: humain
     kind: human
     transitions:
       - {to: finance_amount, when: approved_and_language_verified}
+      - {to: vivier, when: pooled}
       - {to: notify_rejection, when: rejected}
   - key: finance_amount
     type: humain
     kind: human
     transitions:
-      - {to: assign_mission, when: finance_amount_ready}
+      - {to: open_onboarding, when: finance_amount_ready}
+      - {to: notify_rejection, when: rejected}
+  - key: open_onboarding
+    type: action
+    kind: system
+    handler: open_onboarding
+    to: onboarding
+  - key: onboarding
+    type: humain
+    kind: human
+    transitions:
+      - {to: assign_mission, when: onboarding_ready}
       - {to: notify_rejection, when: rejected}
   - key: assign_mission
     type: action
@@ -49,6 +89,8 @@ steps:
     handler: notify_rejection
     to: rejected
   - key: done
+    kind: terminal
+  - key: vivier
     kind: terminal
   - key: rejected
     kind: terminal

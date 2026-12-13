@@ -26,8 +26,11 @@ def new_id(prefix: str) -> str:
 def run(conn, name: str, inst: Instance) -> dict:
     fn = {
         "intake": intake,
+        "draft_offer": draft_offer,
+        "screen_candidate": screen_candidate,
         "assign_language_test": assign_language_test,
         "score_language_test": score_language_test,
+        "open_onboarding": open_onboarding,
         "assign_mission": assign_mission,
         "notify_rejection": notify_rejection,
         "sales_intake": __import__("solob_flow.sales", fromlist=["sales_intake"]).sales_intake,
@@ -56,6 +59,7 @@ def intake(conn, inst: Instance) -> dict:
         "language_code": code,
         "skills": inquiry["skills"],
         "availability": inquiry["availability"],
+        "message": inquiry["message"] or "",
         "talent_user_id": user_id,
         "account_conflict": conflict,
         "language_verified": False,
@@ -101,6 +105,71 @@ def _save_profile(conn, user_id: str, inquiry, code: str | None) -> None:
            VALUES (%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s)""",
         (new_id("tal"), user_id, headline, place[:80], langs, skills, status),
     )
+
+
+def draft_offer(conn, inst: Instance) -> dict:
+    del conn
+    skills = str(inst.context.get("skills") or "").strip()
+    languages = str(inst.context.get("languages_raw") or inst.context.get("language_code") or "").strip()
+    availability = str(inst.context.get("availability") or "").strip()
+    message = str(inst.context.get("message") or "").strip()
+    text = (
+        "Offre rédigée à partir de la candidature. Aucun tarif : staffing.offer.rate_usd n'est pas configuré.\n"
+        f"Langues indiquées : {languages or 'non indiquées'}.\n"
+        f"Disponibilité indiquée : {availability or 'non indiquée'}.\n"
+        f"Compétences indiquées : {skills or 'non indiquées'}.\n"
+        f"Message : {message or 'non indiqué'}."
+    )
+    return {"offer_text": text, "draft_text": text}
+
+
+def screen_candidate(conn, inst: Instance) -> dict:
+    del conn
+    skills = str(inst.context.get("skills") or "").strip()
+    message = str(inst.context.get("message") or "").strip()
+    source = skills or message
+    if source:
+        excerpt = source[:240]
+        summary = f"Résumé cité du texte fourni : « {excerpt} »"
+    else:
+        summary = "Aucun CV n'est joint. Le texte de compétence est vide."
+    checks = [
+        ("langue déclarée", bool(inst.context.get("language_code")), "Une langue est reconnue dans la candidature.", "Aucune langue reconnue. Le contrôle ne peut pas être assigné."),
+        ("disponibilité", bool(str(inst.context.get("availability") or "").strip()), "La disponibilité est indiquée.", "La disponibilité n'est pas indiquée."),
+        ("fuseau", False, "Le fuseau est indiqué.", "Le fuseau n'est pas indiqué. staffing.timezone n'est pas configuré."),
+        ("compétences", bool(skills), "Des compétences sont écrites dans la candidature.", "Aucune compétence n'est écrite."),
+    ]
+    score = int(round(100 * sum(1 for _, ok, _, _ in checks if ok) / len(checks)))
+    reasons = [yes if ok else no for _, ok, yes, no in checks]
+    return {"cv_summary": summary, "screen_score": score, "screen_reasons": reasons}
+
+
+def open_onboarding(conn, inst: Instance) -> dict:
+    items = (
+        ("contract", "Contrat : à confirmer par une personne. Aucun modèle n'est configuré."),
+        ("consent", "Consentement des données : à confirmer par une personne."),
+        ("payment", "Paiement : aucun virement. staffing.mobile_money n'est pas configuré."),
+    )
+    for key, label in items:
+        conn.execute(
+            """INSERT INTO staffing_checklist_items (id, instance_id, item_key, label)
+               VALUES (%s,%s,%s,%s)
+               ON CONFLICT (instance_id, item_key) DO NOTHING""",
+            (new_id("chk"), inst.id, key, label),
+        )
+    conn.execute(
+        """UPDATE staffing_checklist_items
+           SET confirmed_by=NULL, confirmed_at=NULL
+           WHERE instance_id=%s""",
+        (inst.id,),
+    )
+    conn.execute(
+        """UPDATE human_tasks
+           SET status='pending', reason=NULL, decided_by=NULL, decided_at=NULL
+           WHERE instance_id=%s AND step='onboarding'""",
+        (inst.id,),
+    )
+    return {"onboarding_opened": True}
 
 
 def assign_language_test(conn, inst: Instance) -> dict:

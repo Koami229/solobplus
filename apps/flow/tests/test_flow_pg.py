@@ -63,6 +63,25 @@ def admin(conn, email):
     return {"id": uid, "role": "admin", "email": email}
 
 
+CHECKLIST = {"checklist_contract": True, "checklist_consent": True, "checklist_payment": True}
+
+
+def open_the_test(conn, inst, actor):
+    opened = decide_human(conn, inst, "approve", "", actor)
+    assert opened["step"] == "await_test"
+    return opened
+
+
+def to_finance(conn, inst, actor):
+    reviewed = decide_human(conn, inst, "approve", "", actor)
+    assert reviewed["step"] == "interview"
+    booked = decide_human(conn, inst, "approve", "Créneau proposé par le recruteur.", actor)
+    assert booked["step"] == "human_review"
+    held = decide_human(conn, inst, "approve", "", actor)
+    assert held["step"] == "finance_amount"
+    return held
+
+
 def tasks_for(conn, instance_id: str) -> int:
     uid = conn.execute("SELECT context->>'talent_user_id' AS u FROM workflow_runs WHERE id=%s", (instance_id,)).fetchone()["u"]
     if not uid:
@@ -77,18 +96,19 @@ def test_refusal_keeps_the_person_off_a_mission_and_states_the_reason(db_url):
         first = start_inquiry(conn, iid, token)
         again = start_inquiry(conn, iid, token)
         assert first["instanceId"] == again["instanceId"]
-        assert first["step"] == "await_test"
+        assert first["step"] == "offer_review"
         assert conn.execute("SELECT COUNT(*) AS n FROM workflow_runs WHERE subject_id=%s", (iid,)).fetchone()["n"] == 1
         assert conn.execute("SELECT value_text FROM flow_config WHERE key='approval.amount.staffing_mission_xof'").fetchone()["value_text"] is None
         for key in ("approval.amount.procurement_xof", "approval.amount.finance_payout_xof"):
             assert conn.execute("SELECT value_text FROM flow_config WHERE key=%s", (key,)).fetchone()["value_text"] is None
         inst = first["instanceId"]
+        actor = reviewer(conn, "revue.flow@example.org")
+        open_the_test(conn, inst, actor)
         scored = submit_test(conn, inst, token, {"q1": "non", "q2": "non"})
         assert scored["languageVerified"] is False
         assert scored["step"] == "await_test"
         assert scored["attemptsRemaining"] == 1
         assert conn.execute("SELECT COUNT(*) AS n FROM flow_attempts WHERE instance_id=%s", (inst,)).fetchone()["n"] == 1
-        actor = reviewer(conn, "revue.flow@example.org")
         with pytest.raises(FlowError) as caught:
             decide_human(conn, inst, "approve", "", actor)
         assert caught.value.code == "NOT_WAITING_HUMAN"
@@ -110,16 +130,19 @@ def test_passing_check_then_approval_creates_one_internal_mission_without_an_amo
         iid = add_inquiry(conn, "ama.flow@example.org", "Français, fon", "Ama K")
         token = "u" * 40
         started = start_inquiry(conn, iid, token)
-        assert started["step"] == "await_test"
+        assert started["step"] == "offer_review"
         inst = started["instanceId"]
         code = conn.execute("SELECT context->>'language_code' AS c FROM workflow_runs WHERE id=%s", (inst,)).fetchone()["c"]
         assert code == "fra"
+        actor = reviewer(conn, "revue2.flow@example.org")
+        open_the_test(conn, inst, actor)
         scored = submit_test(conn, inst, token, passing(code))
-        assert scored["step"] == "human_review" and scored["languageVerified"] is True
+        assert scored["step"] == "test_review" and scored["languageVerified"] is True
         ctx = conn.execute("SELECT context FROM workflow_runs WHERE id=%s", (inst,)).fetchone()["context"]
         assert "answers" not in ctx
-        actor = reviewer(conn, "revue2.flow@example.org")
-        held = decide_human(conn, inst, "approve", "", actor)
+        assert "Résumé cité" in ctx["cv_summary"] or "Aucun CV" in ctx["cv_summary"]
+        assert "Aucun tarif" in ctx["offer_text"]
+        held = to_finance(conn, inst, actor)
         assert held["step"] == "finance_amount"
         assert held["status"] == "waiting_human"
         assert tasks_for(conn, inst) == 0
@@ -129,8 +152,10 @@ def test_passing_check_then_approval_creates_one_internal_mission_without_an_amo
         assert denied.value.code == "FINANCE_ROLE_REQUIRED"
         set_amount(conn, inst, 1500, boss)
         payer = finance(conn, "finance.flow@example.org")
-        decided = decide_human(conn, inst, "approve", "", payer)
-        again = decide_human(conn, inst, "approve", "", payer)
+        waiting = decide_human(conn, inst, "approve", "", payer)
+        assert waiting["step"] == "onboarding"
+        decided = decide_human(conn, inst, "approve", "", actor, CHECKLIST)
+        again = decide_human(conn, inst, "approve", "", actor, CHECKLIST)
         assert decided["status"] == "completed"
         assert again["taskId"] == decided["taskId"]
         assert tasks_for(conn, inst) == 1
@@ -166,6 +191,25 @@ def test_passing_check_then_approval_creates_one_internal_mission_without_an_amo
         ).fetchone()["n"] == 0
 
 
+def test_pool_keeps_the_person_without_a_mission(db_url):
+    with connect(db_url) as conn:
+        iid = add_inquiry(conn, "vivier.flow@example.org", "fon", "Vivier")
+        token = "p" * 40
+        started = start_inquiry(conn, iid, token)
+        actor = reviewer(conn, "revue.vivier.flow@example.org")
+        open_the_test(conn, started["instanceId"], actor)
+        code = conn.execute("SELECT context->>'language_code' AS c FROM workflow_runs WHERE id=%s", (started["instanceId"],)).fetchone()["c"]
+        submit_test(conn, started["instanceId"], token, passing(code))
+        decide_human(conn, started["instanceId"], "approve", "", actor)
+        held = decide_human(conn, started["instanceId"], "approve", "Créneau proposé par le recruteur.", actor)
+        assert held["step"] == "human_review"
+        parked = decide_human(conn, started["instanceId"], "pool", "Profil à revoir plus tard.", actor)
+        assert parked["step"] == "vivier"
+        assert tasks_for(conn, started["instanceId"]) == 0
+        assert conn.execute("SELECT value_text FROM flow_config WHERE key='staffing.offer.rate_usd'").fetchone()["value_text"] is None
+        assert conn.execute("SELECT value_text FROM flow_config WHERE key='staffing.interview.calendar'").fetchone()["value_text"] is None
+
+
 def test_account_conflict_cannot_be_assigned(db_url):
     with connect(db_url) as conn:
         conn.execute(
@@ -174,8 +218,10 @@ def test_account_conflict_cannot_be_assigned(db_url):
         )
         iid = add_inquiry(conn, "student.flow@example.org", "fon", "Eleve")
         started = start_inquiry(conn, iid, "v" * 40)
-        assert started["step"] == "human_review"
+        assert started["step"] == "offer_review"
         actor = reviewer(conn, "revue3.flow@example.org")
+        held = decide_human(conn, started["instanceId"], "approve", "", actor)
+        assert held["step"] == "human_review"
         with pytest.raises(FlowError) as caught:
             decide_human(conn, started["instanceId"], "approve", "", actor)
         assert caught.value.code == "UNVERIFIED_LANGUAGE_PROFICIENCY"
@@ -204,7 +250,7 @@ def test_http_requires_the_service_secret_and_start_is_idempotent(db_url):
     second = client.post(f"/v1/inquiries/{iid}/start", json=body, headers=headers)
     assert first.status_code == 200, first.text
     assert first.json()["instanceId"] == second.json()["instanceId"]
-    assert first.json()["step"] == "await_test"
+    assert first.json()["step"] == "offer_review"
 
 
 def test_a_failed_grader_does_not_verify_the_language_and_a_retry_can(db_url, monkeypatch):
@@ -212,6 +258,8 @@ def test_a_failed_grader_does_not_verify_the_language_and_a_retry_can(db_url, mo
         iid = add_inquiry(conn, "retry.flow@example.org", "wol")
         token = "z" * 40
         started = start_inquiry(conn, iid, token)
+        actor = reviewer(conn, "revue.retry.flow@example.org")
+        open_the_test(conn, started["instanceId"], actor)
 
         def down(*_a, **_k):
             raise FlowError(503, "GRADER_UNAVAILABLE", "down")

@@ -643,15 +643,27 @@ def modify_amount(conn, instance_id: str, amount_cents: int, reason: str, actor:
     return view(conn, instance_id)
 
 
-def decide_human(conn, instance_id: str, decision: str, reason: str, actor: dict) -> dict:
+STAFFING_REVIEW_STEPS = {"offer_review", "test_review", "interview", "human_review", "onboarding"}
+
+
+def decide_human(conn, instance_id: str, decision: str, reason: str, actor: dict, flags: dict | None = None) -> dict:
     peek = _load(conn, instance_id)
     if peek and peek.definition_key == SALES.key:
         return _decide_sales(conn, instance_id, decision, reason, actor)
-    target = _decision_step(actor)
-    if target == "finance_amount":
+    if peek and peek.current_step == "finance_amount":
+        target = "finance_amount"
         _require_finance(conn, actor)
-    else:
+    elif peek and peek.current_step in STAFFING_REVIEW_STEPS:
+        if actor and actor.get("role") == FINANCE_ROLE:
+            raise FlowError(403, "FORBIDDEN_ROLE", "La comptabilité n'approuve pas cette étape. Elle approuve le montant.")
+        target = peek.current_step
         _require_reviewer(conn, actor)
+    else:
+        target = _decision_step(actor)
+        if target == "finance_amount":
+            _require_finance(conn, actor)
+        else:
+            _require_reviewer(conn, actor)
     reason = (reason or "").strip()
     if len(reason) > 2000:
         raise FlowError(400, "REASON_TOO_LONG", "Le motif dépasse 2 000 caractères.")
@@ -678,8 +690,14 @@ def decide_human(conn, instance_id: str, decision: str, reason: str, actor: dict
                 raise FlowError(409, "NOT_WAITING_HUMAN", "Ce dossier n'est pas en attente de cette décision.")
             else:
                 extra = {}
-                if target == "human_review":
+                if target == "human_review" and decision == "approve":
                     extra = {"approved_by": actor["id"], "approved_by_role": actor["role"]}
+                if target == "interview" and decision == "approve":
+                    extra["interview_slot"] = (reason or "").strip()
+                    extra["interview_reminder"] = "non_planifie"
+                if target == "onboarding" and decision == "approve":
+                    for key in ("checklist_contract", "checklist_consent", "checklist_payment"):
+                        extra[key] = bool((flags or {}).get(key) is True)
                 if target == "finance_amount" and decision == "approve":
                     extra["finance_approved_by"] = actor["id"]
                     extra["finance_approved_at"] = datetime.now(timezone.utc).isoformat()
@@ -709,6 +727,13 @@ def decide_human(conn, instance_id: str, decision: str, reason: str, actor: dict
                     before=decided_before, after=decided_after,
                 )
                 _event(conn, instance_id, new_inst.current_step, "step_entered", actor["id"], actor["role"], {})
+                if target == "onboarding" and decision == "approve":
+                    conn.execute(
+                        """UPDATE staffing_checklist_items
+                           SET confirmed_by=%s, confirmed_at=now()
+                           WHERE instance_id=%s AND confirmed_at IS NULL""",
+                        (actor["id"], instance_id),
+                    )
                 if target == "finance_amount":
                     conn.execute(
                         """UPDATE flow_amounts SET status=%s, finance_approved_by=%s, finance_approved_at=now()
@@ -875,10 +900,11 @@ def apply_command(conn, *, command: str, instance_id: str | None, access_token: 
                 raise FlowError(404, "INSTANCE_NOT_FOUND", "Dossier introuvable.")
             body = submit_test(conn, instance_id, access_token, answers or {})
             status = 200
-        elif command in ("approve", "reject", "send", "won", "lost"):
+        elif command in ("approve", "reject", "send", "won", "lost", "pool"):
             if not instance_id:
                 raise FlowError(400, "INSTANCE_REQUIRED", "Le dossier est requis.")
-            body = decide_human(conn, instance_id, command, reason or "", actor or {})
+            flags = {key: (answers or {}).get(key) is True for key in ("checklist_contract", "checklist_consent", "checklist_payment")}
+            body = decide_human(conn, instance_id, command, reason or "", actor or {}, flags)
             status = 200
         elif command == "edit_proposal":
             if not instance_id:

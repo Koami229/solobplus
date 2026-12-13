@@ -554,7 +554,11 @@ pub async fn inbox_decision(
         .await;
         return finish_call(&s, &hm, &issued, wants_json(&hm), call, Some(&id), true).await;
     }
-    if decision != "approve" && decision != "reject" && decision != "save_amount" {
+    if decision != "approve"
+        && decision != "reject"
+        && decision != "save_amount"
+        && decision != "pool"
+    {
         return Ok(render(&s.cfg, StatusCode::BAD_REQUEST, &issued, Some(u), "Approbation — SOLOB",
             &detail_or_error(&s, &issued.token, &id, Some("Choisissez approuver, refuser, enregistrer le montant, ou modifier le montant."), u.role.as_str()).await?, None));
     }
@@ -657,6 +661,17 @@ pub async fn inbox_decision(
             None,
         ));
     }
+    let mut answers = serde_json::Map::new();
+    if row.step == "onboarding" {
+        for key in [
+            "checklist_contract",
+            "checklist_consent",
+            "checklist_payment",
+        ] {
+            let on = f.get(key).map(|v| v == "yes" || v == "on").unwrap_or(false);
+            answers.insert(key.to_string(), json!(on));
+        }
+    }
     let call = call_flow(
         &s,
         "/v1/commands",
@@ -665,6 +680,7 @@ pub async fn inbox_decision(
             "command": decision,
             "instanceId": id,
             "reason": reason,
+            "answers": answers,
             "idempotencyKey": format!("decision:{id}:{idem}"),
         }),
     )
@@ -938,6 +954,11 @@ fn summary(row: &FlowRow) -> String {
         "intake" | "assign_test" => "Candidature reçue. Le contrôle de langue est en préparation.".into(),
         "await_test" => "Le contrôle de langue School est prêt.".into(),
         "record_result" => "La correction du contrôle est en cours.".into(),
+        "offer_review" => "Offre rédigée à partir de la candidature, sans tarif. Une personne doit la valider.".into(),
+        "test_review" => "La notation automatique est faite. Une personne doit relire la copie avant la suite.".into(),
+        "interview" => "Indiquez le créneau. Aucun agenda n'est relié, et le rappel n'est pas planifié.".into(),
+        "onboarding" => "Confirmez le contrat, le consentement et l'absence de virement. Aucun paiement n'est lancé.".into(),
+        "vivier" => "La candidature est mise en vivier. Aucune mission n'est ouverte.".into(),
         "human_review" => {
             if ctx.get("language_verified").and_then(|v| v.as_bool()).unwrap_or(false) {
                 "En attente d'une approbation humaine. La langue est vérifiée par le contrôle School.".into()
@@ -1221,8 +1242,17 @@ fn amount_cents(row: &FlowRow) -> Option<i64> {
 }
 
 fn action_form(csrf: &str, row: &FlowRow, role: &str) -> String {
-    if row.step == "human_review" && REVIEW_ROLES.contains(&role) {
+    if REVIEW_ROLES.contains(&role) && matches!(row.step.as_str(), "offer_review" | "test_review") {
         return decision_form(csrf, &row.id);
+    }
+    if row.step == "interview" && REVIEW_ROLES.contains(&role) {
+        return interview_form(csrf, &row.id);
+    }
+    if row.step == "human_review" && REVIEW_ROLES.contains(&role) {
+        return hire_form(csrf, &row.id);
+    }
+    if row.step == "onboarding" && REVIEW_ROLES.contains(&role) {
+        return onboarding_form(csrf, &row.id);
     }
     if row.step == "finance_amount" && role == "finance" {
         return finance_form(csrf, &row.id, true, amount_cents(row));
@@ -1287,6 +1317,55 @@ fn modify_amount_form(csrf: &str, id: &str, cents: i64) -> String {
 <label>Motif de la modification<textarea name=\"reason\" required maxlength=\"2000\"></textarea></label>\
 <button class=\"btn\" type=\"submit\" name=\"decision\" value=\"modify_amount\">Modifier le montant</button>\
 <p class=\"note\">La modification annule l'approbation du montant. La comptabilité doit le valider à nouveau. Le paiement lié, s'il est encore en attente, est mis à jour.</p>\
+<p data-flow-result></p></form>",
+        ui::esc(id),
+        ui::esc(csrf),
+        ui::esc(&crypto::random_hex(16))
+    )
+}
+
+fn interview_form(csrf: &str, id: &str) -> String {
+    format!(
+        "<form class=\"form\" method=\"post\" action=\"/staffing/approbations/{}/decision\" data-flow>\
+<input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+<input type=\"hidden\" name=\"idempotency_key\" value=\"{}\">\
+<label>Créneau proposé, saisi par une personne<textarea name=\"reason\" required maxlength=\"2000\"></textarea></label>\
+<p class=\"note\">Aucun agenda n'est relié. Le rappel automatique n'est pas planifié.</p>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"approve\">Retenir le créneau</button>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"reject\">Refuser</button>\
+<p data-flow-result></p></form>",
+        ui::esc(id),
+        ui::esc(csrf),
+        ui::esc(&crypto::random_hex(16))
+    )
+}
+
+fn hire_form(csrf: &str, id: &str) -> String {
+    format!(
+        "<form class=\"form\" method=\"post\" action=\"/staffing/approbations/{}/decision\" data-flow>\
+<input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+<input type=\"hidden\" name=\"idempotency_key\" value=\"{}\">\
+<label>Motif, obligatoire pour un refus ou une mise en vivier<textarea name=\"reason\" maxlength=\"2000\"></textarea></label>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"approve\">Approuver</button>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"pool\">Mettre en vivier</button>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"reject\">Refuser</button>\
+<p data-flow-result></p></form>",
+        ui::esc(id),
+        ui::esc(csrf),
+        ui::esc(&crypto::random_hex(16))
+    )
+}
+
+fn onboarding_form(csrf: &str, id: &str) -> String {
+    format!(
+        "<form class=\"form\" method=\"post\" action=\"/staffing/approbations/{}/decision\" data-flow>\
+<input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+<input type=\"hidden\" name=\"idempotency_key\" value=\"{}\">\
+<label><input type=\"checkbox\" name=\"checklist_contract\" value=\"yes\"> Contrat confirmé par une personne. Aucun modèle n'est configuré.</label>\
+<label><input type=\"checkbox\" name=\"checklist_consent\" value=\"yes\"> Consentement des données confirmé.</label>\
+<label><input type=\"checkbox\" name=\"checklist_payment\" value=\"yes\"> Aucun virement. Le paiement mobile n'est pas configuré.</label>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"approve\">Ouvrir la mission</button>\
+<button class=\"btn\" type=\"submit\" name=\"decision\" value=\"reject\">Refuser</button>\
 <p data-flow-result></p></form>",
         ui::esc(id),
         ui::esc(csrf),
