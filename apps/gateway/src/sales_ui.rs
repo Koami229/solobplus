@@ -9,7 +9,7 @@ use axum::{
 use serde_json::json;
 use std::collections::HashMap;
 
-const ROLES: &[&str] = &["reviewer", "operator", "admin", "finance"];
+const ROLES: &[&str] = &["commercial", "operator", "admin", "finance"];
 const CATEGORIES: &[&str] = &[
     "AFRICAN_LANG_TRANSCRIPTION_ANNOTATION",
     "TRANSLATION_LINGUISTIC_VALIDATION",
@@ -176,7 +176,7 @@ pub async fn item_post(
                     &issued.token,
                     &row,
                     &u.role,
-                    Some("Indiquez le nouveau montant en cents USD."),
+                    Some("Indiquez le nouveau montant."),
                 ),
             ));
         };
@@ -407,6 +407,8 @@ async fn finish(
                 step: String::new(),
                 status: String::new(),
                 name: String::new(),
+                organization: String::new(),
+                message: String::new(),
                 context: json!({}),
                 draft: String::new(),
                 questions: String::new(),
@@ -429,6 +431,8 @@ struct Row {
     step: String,
     status: String,
     name: String,
+    organization: String,
+    message: String,
     context: serde_json::Value,
     draft: String,
     questions: String,
@@ -439,6 +443,7 @@ async fn load_rows(s: &AppState) -> Result<Vec<Row>, AppError> {
     let mut tx = crate::db::staff_tx(&s.pool).await?;
     let rows = sqlx::query(
         "SELECT i.id, i.current_step AS step, i.status, i.context::text AS context_text, COALESCE(q.full_name,'') AS full_name, \
+         COALESCE(q.organization,'') AS organization, COALESCE(q.message,'') AS message, \
          COALESCE(p.draft_text,'') AS draft_text, COALESCE(p.questions_json::text,'[]') AS questions, COALESCE(p.completeness,0) AS completeness \
          FROM workflow_runs i LEFT JOIN public_inquiries q ON q.id=i.subject_id \
          LEFT JOIN flow_proposals p ON p.instance_id=i.id \
@@ -455,6 +460,7 @@ async fn load_one(s: &AppState, id: &str) -> Result<Option<Row>, AppError> {
     let mut tx = crate::db::staff_tx(&s.pool).await?;
     let row = sqlx::query(
         "SELECT i.id, i.current_step AS step, i.status, i.context::text AS context_text, COALESCE(q.full_name,'') AS full_name, \
+         COALESCE(q.organization,'') AS organization, COALESCE(q.message,'') AS message, \
          COALESCE(p.draft_text,'') AS draft_text, COALESCE(p.questions_json::text,'[]') AS questions, COALESCE(p.completeness,0) AS completeness \
          FROM workflow_runs i LEFT JOIN public_inquiries q ON q.id=i.subject_id \
          LEFT JOIN flow_proposals p ON p.instance_id=i.id \
@@ -472,6 +478,8 @@ fn row_from(r: &sqlx::postgres::PgRow) -> Row {
         step: r.try_get("step").unwrap_or_default(),
         status: r.try_get("status").unwrap_or_default(),
         name: r.try_get("full_name").unwrap_or_default(),
+        organization: r.try_get("organization").unwrap_or_default(),
+        message: r.try_get("message").unwrap_or_default(),
         context: serde_json::from_str(&raw).unwrap_or_else(|_| json!({})),
         draft: r.try_get("draft_text").unwrap_or_default(),
         questions: r.try_get("questions").unwrap_or_default(),
@@ -479,31 +487,178 @@ fn row_from(r: &sqlx::postgres::PgRow) -> Row {
     }
 }
 
+fn deal_cents(row: &Row) -> Option<i64> {
+    if let Some(n) = crate::present::ctx_i64(&row.context, "amount_minor") {
+        return Some(n);
+    }
+    let message = if row.message.trim().is_empty() {
+        crate::present::ctx_str(&row.context, "message")
+    } else {
+        row.message.as_str()
+    };
+    let parts: Vec<&str> = message.split(" | ").map(str::trim).collect();
+    parts
+        .get(2)
+        .and_then(|p| p.parse::<i64>().ok())
+        .map(|dollars| dollars * 100)
+}
+
+fn deal_lines(row: &Row, who: &str, title: &str) -> (String, String) {
+    let message = if row.message.trim().is_empty() {
+        crate::present::ctx_str(&row.context, "message").to_string()
+    } else {
+        row.message.clone()
+    };
+    let subject = message
+        .split(" | ")
+        .nth(1)
+        .map(crate::present::clean)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| crate::present::display_title(title, "Opportunité"));
+    let contact = {
+        let by = crate::present::clean(crate::present::ctx_str(&row.context, "by"));
+        if by.is_empty() {
+            crate::present::clean(who)
+        } else {
+            by
+        }
+    };
+    let org = {
+        let party = crate::present::clean(crate::present::ctx_str(&row.context, "party"));
+        if !party.is_empty() {
+            party
+        } else {
+            crate::present::clean(&row.organization)
+        }
+    };
+    let org_line = if org.is_empty() { subject.clone() } else { org };
+    let contact_line = if !contact.is_empty() && contact != org_line {
+        contact
+    } else if subject != org_line {
+        subject
+    } else {
+        org_line.clone()
+    };
+    (org_line, contact_line)
+}
+
 fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
     let err = err
         .map(|m| format!("<p class=\"err\">{}</p>", ui::esc(m)))
         .unwrap_or_default();
-    let mut items = String::new();
+    let cols = ["Qualifié", "Proposition", "Négociation", "Gagné"];
+    let mut buckets = [String::new(), String::new(), String::new(), String::new()];
+    let mut counts = [0, 0, 0, 0];
+    let mut sums = [0i64, 0, 0, 0];
+    let mut picked = String::new();
+    for row in rows {
+        let key = format!("{} {}", row.step, row.status);
+        let i = if key.contains("sent") || key.contains("won") || row.status == "completed" {
+            3
+        } else if key.contains("negot") || key.contains("human") || key.contains("finance") {
+            2
+        } else if key.contains("draft") || key.contains("propos") || key.contains("quote") {
+            1
+        } else {
+            0
+        };
+        let who = if row.name.trim().is_empty() {
+            row.id.as_str()
+        } else {
+            row.name.as_str()
+        };
+        let title = row
+            .context
+            .get("title")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(who);
+        let stage = row
+            .context
+            .get("stage")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let i = match stage {
+            "gagne" => 3,
+            "negociation" => 2,
+            "proposition" => 1,
+            "qualifie" => 0,
+            _ => i,
+        };
+        counts[i] += 1;
+        let cents = deal_cents(row);
+        if let Some(n) = cents {
+            sums[i] += n;
+        }
+        let money = cents.map(crate::present::usd_cents).unwrap_or_default();
+        let (org_line, contact_line) = deal_lines(row, who, title);
+        let money_html = if money.is_empty() {
+            String::new()
+        } else {
+            format!("<span class=\"num\">{}</span>", ui::esc(&money))
+        };
+        if picked.is_empty() {
+            let ai = crate::present::public_text(crate::present::ctx_str(&row.context, "ai"));
+            let ai = if ai.is_empty() {
+                "La proposition s'affichera quand le dossier l'aura enregistrée.".into()
+            } else {
+                ai
+            };
+            picked = format!(
+                "<div class=\"card\"><div class=\"faint\">Opportunité sélectionnée</div><h3>{}</h3><p>{}</p><p class=\"num\"><b>{}</b></p><div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Proposition de l'IA</div><p>{}</p></div><p><a class=\"btn sm\" href=\"/ventes/{}\">Ouvrir le dossier</a></p></div>",
+                ui::esc(&org_line),
+                ui::esc(&contact_line),
+                ui::esc(&money),
+                ui::esc(&ai),
+                ui::esc(&row.id)
+            );
+        }
+        buckets[i].push_str(&format!(
+            "<a class=\"deal\" href=\"/ventes/{}\"><div><strong>{}</strong></div><div class=\"muted\">{}</div><div class=\"row\">{money_html}<span class=\"sp\"></span>{}</div></a>",
+            ui::esc(&row.id),
+            ui::esc(&org_line),
+            ui::esc(&contact_line),
+            crate::present::status_pill(if stage.is_empty() { row.status.as_str() } else { stage })
+        ));
+    }
+    let mut items = String::from("<div class=\"kan\">");
+    for (i, name) in cols.iter().enumerate() {
+        let body = if counts[i] == 0 {
+            "<p class=\"empty\">Aucun dossier.</p>".to_string()
+        } else {
+            buckets[i].clone()
+        };
+        items.push_str(&format!(
+            "<div class=\"c\"><h4><span>{name}</span><span>{}</span></h4>{body}</div>",
+            counts[i]
+        ));
+    }
+    items.push_str("</div>");
     if rows.is_empty() {
         items.push_str("<p>Aucun dossier de vente.</p>");
-    }
-    for row in rows {
-        items.push_str(&format!(
-            "<li><a href=\"/ventes/{}\">{}</a> — {} ({status})</li>",
-            ui::esc(&row.id),
-            ui::esc(&row.name),
-            ui::esc(&row.step),
-            status = ui::esc(&row.status)
-        ));
     }
     let options: String = CATEGORIES
         .iter()
         .map(|c| format!("<option>{}</option>", ui::esc(c)))
         .collect();
+    let pipeline = crate::present::usd_cents(sums.iter().sum());
+    let qualified = crate::present::usd_cents(sums[0]);
+    let proposed = crate::present::usd_cents(sums[1]);
+    let won = crate::present::usd_cents(sums[3]);
+    let head = format!(
+        "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Ventes</p><h1>Pipeline commercial</h1>{err}\
+<p class=\"lede\">L'écriture propose. Une personne approuve le brouillon, puis la comptabilité valide le montant. L'envoi est un clic séparé.</p>\
+<div class=\"grid g4\">{}{}{}{}</div>\
+{picked}\
+{items}\
+",
+        crate::present::kpi("Pipeline", &pipeline, "montant ouvert et clos"),
+        crate::present::kpi("Qualifié", &qualified, "premier contact"),
+        crate::present::kpi("Proposition", &proposed, "devis à préparer"),
+        crate::present::kpi("Gagné", &won, "clos")
+    );
     format!(
-        "<article class=\"sheet\"><div class=\"wrap\"><p class=\"eyebrow\">Ventes</p><h1>Demandes</h1>{err}\
-<p class=\"lede\">L'écriture propose. Une personne approuve le brouillon. La comptabilité approuve le montant en cents USD. L'envoi est un clic séparé. Aucun seuil de montant.</p>\
-<ul>{items}</ul>\
+        "{head}<details class=\"fold\"><summary>Nouvelle opportunité</summary><div class=\"fold-b\">\
 <h2>Saisie SOLOB+ Closer</h2>\
 <p class=\"note\">Un prospect saisi ici ouvre le même parcours qu'une demande de contact. Aucun client n'est inventé.</p>\
 <form class=\"form\" method=\"post\" action=\"/ventes\">\
@@ -516,7 +671,7 @@ fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
 <label>Volume déclaré, si indiqué<input name=\"volume\" maxlength=\"120\"></label>\
 <label>Catégorie<select name=\"category\">{options}</select></label>\
 <label>Message<textarea name=\"message\" required minlength=\"8\" maxlength=\"4000\"></textarea></label>\
-<button class=\"btn\" type=\"submit\">Ouvrir le dossier</button></form></div></article>",
+<button class=\"btn\" type=\"submit\">Ouvrir le dossier</button></form></div></details></div></article>",
         ui::esc(csrf)
     )
 }
@@ -550,7 +705,12 @@ fn detail(csrf: &str, row: &Row, role: &str, err: Option<&str>) -> String {
     } else if row.step == "finance_amount" && (role == "finance" || role == "admin") {
         let current = row.context.get("amount_minor").and_then(|v| v.as_i64());
         let shown = current
-            .map(|n| format!("<p>Montant actuel : <strong>{n}</strong> cents USD.</p>"))
+            .map(|n| {
+                format!(
+                    "<p>Montant actuel : <strong>{}</strong>.</p>",
+                    crate::present::usd_cents(n)
+                )
+            })
             .unwrap_or_default();
         let buttons = if role == "finance" {
             let modify = if current.is_some() {
@@ -571,7 +731,7 @@ fn detail(csrf: &str, row: &Row, role: &str, err: Option<&str>) -> String {
             "<form class=\"form\" method=\"post\" action=\"/ventes/{}\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
 {shown}\
-<label>Montant en cents USD<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\"></label>\
+<label>Montant (USD)<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\"></label>\
 <label>Motif, obligatoire pour un refus ou une modification<textarea name=\"reason\" maxlength=\"2000\"></textarea></label>{buttons}</form>",
             ui::esc(&row.id), ui::esc(csrf)
         );
@@ -580,12 +740,14 @@ fn detail(csrf: &str, row: &Row, role: &str, err: Option<&str>) -> String {
             form = format!(
                 "<form class=\"form\" method=\"post\" action=\"/ventes/{}\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
-<p>Montant actuel : <strong>{cents}</strong> cents USD.</p>\
-<label>Nouveau montant en cents USD<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\" required></label>\
+<p>Montant actuel : <strong>{}</strong>.</p>\
+<label>Nouveau montant (USD)<input name=\"amount_cents\" inputmode=\"numeric\" maxlength=\"12\" required></label>\
 <label>Motif de la modification<textarea name=\"reason\" required maxlength=\"2000\"></textarea></label>\
 <button class=\"btn\" type=\"submit\" name=\"decision\" value=\"modify_amount\">Modifier le montant</button>\
 <p class=\"note\">La modification annule l'approbation du montant. La comptabilité doit le valider à nouveau. Elle reste possible jusqu'à l'enregistrement de l'envoi.</p></form>",
-                ui::esc(&row.id), ui::esc(csrf)
+                ui::esc(&row.id),
+                ui::esc(csrf),
+                ui::esc(&crate::present::usd_cents(cents))
             );
         }
     } else if row.step == "await_send" && role != "finance" {
@@ -614,13 +776,13 @@ fn detail(csrf: &str, row: &Row, role: &str, err: Option<&str>) -> String {
 <p>Étape : <strong>{}</strong>. Complétude du formulaire : {} / 100. Score de qualification : {}.</p>\
 <p>{}</p><p>Questions : {}</p><pre>{}</pre>{form}{}\
 <p><a href=\"/ventes\">Retour</a></p></div></article>",
-        ui::esc(&row.name),
-        ui::esc(&row.step),
+        ui::esc(&crate::present::display_title(&row.name, "Opportunité")),
+        ui::esc(crate::present::step_fr(&row.step)),
         row.completeness,
         row.context.get("qualification_score").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_else(|| "—".into()),
-        ui::esc(research),
-        ui::esc(&row.questions),
-        ui::esc(&row.draft),
+        ui::esc(&crate::present::public_text(research)),
+        ui::esc(&crate::present::public_text(&row.questions)),
+        ui::esc(&crate::present::public_text(&row.draft)),
         crate::screens_ui::why_from_value(&row.context)
     )
 }

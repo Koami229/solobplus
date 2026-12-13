@@ -3,7 +3,7 @@
 //! la demande est stockée sous RLS (le client ne voit que les siennes) et affiche son statut.
 //! Seule l'équipe SOLOB (reviewer/operator/admin) fait évoluer le statut (trigger quote_status_guard, migration 010).
 use crate::launch_ui::{
-    check_post, dbe, err_page, flash, hidden, html, page, rls_tx, session, CLIENT_ROLES, STAFF,
+    check_post, dbe, err_page, flash, framed, hidden, html, rls_tx, session, CLIENT_ROLES, STAFF,
 };
 use crate::{app::AppState, audit, crypto, error::AppError, http as h, rate_limit, ui::esc};
 use axum::{
@@ -169,7 +169,7 @@ async fn quotes_page(
         out += "</div>";
     }
     out += "</div><p><a href=\"/client\">Espace client</a> · <a href=\"/business\">Retour à Business</a></p>";
-    Ok(page(QT, &out))
+    Ok(framed(s, u, tok, QT, &out))
 }
 
 pub async fn ui_quotes_action(

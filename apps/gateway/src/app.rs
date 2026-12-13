@@ -473,8 +473,11 @@ fn html(body: String) -> Response {
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
 }
 
-async fn ui_login_page() -> Response {
-    html(ui::login(None))
+async fn ui_login_page(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
+    if let Some((u, _)) = current_user(&s, &hm).await? {
+        return Ok(Redirect::to(rbac::home_for(&u.role)).into_response());
+    }
+    Ok(html(ui::login(None)))
 }
 
 #[derive(Deserialize)]
@@ -490,7 +493,11 @@ async fn ui_login(
     h::enforce_csrf(&Method::POST, &hm, None)?;
     let ip = h::client_key(&s.cfg, &hm);
     match auth::login(&s.pool, &s.cfg, Some(f.email), Some(f.password), &ip).await {
-        Ok(r) => Ok(with_session(&s.cfg, Redirect::to("/").into_response(), &r)),
+        Ok(r) => Ok(with_session(
+            &s.cfg,
+            Redirect::to(rbac::home_for(&r.user.role)).into_response(),
+            &r,
+        )),
         Err(e) if e.status == 401 || e.status == 400 => Ok((
             StatusCode::UNAUTHORIZED,
             html(ui::login(Some("Email ou mot de passe invalide."))),

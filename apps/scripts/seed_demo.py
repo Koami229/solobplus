@@ -28,6 +28,12 @@ ACCOUNTS = {
     "reviewer": "reviewer.kossi@synthetic.solob.local",
     "operator": "operator.solob@synthetic.solob.local",
     "admin": "admin@synthetic.solob.local",
+    "finance": "finance.aya@synthetic.solob.local",
+    "commercial": "commercial.sewa@synthetic.solob.local",
+    "recruiter": "rh.esi@synthetic.solob.local",
+    "project_lead": "projet.koffi@synthetic.solob.local",
+    "support_agent": "support.mawuli@synthetic.solob.local",
+    "buyer": "achats.ama@synthetic.solob.local",
 }
 
 
@@ -60,8 +66,8 @@ def main() -> int:
     st, _ = t.login(ACCOUNTS["teacher"], SYNTHETIC_PASSWORD)
     check("school: teacher login", st == 200, st)
     st, r = t.call("POST", "/api/school/profile", {"country": "BJ", "curriculumId": "cur_bj_bac", "levelId": "lvl_bj_tle_cd",
-                                                    "primarySubjectId": "sub_bj_svt", "institutionName": "[SYNTHETIC] Lycée de démonstration",
-                                                    "learningGoals": "[SYNTHETIC] Préparer les élèves de Terminale D en SVT"})
+                                                    "primarySubjectId": "sub_bj_svt", "institutionName": "Lycée de démonstration",
+                                                    "learningGoals": "Préparer les élèves de Terminale D en SVT. Démonstration."})
     check("school: teacher profile upsert", st in (200, 201), (st, r))
 
     # Business: second talent profile (upsert -> idempotent)

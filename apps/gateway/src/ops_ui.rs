@@ -9,7 +9,7 @@ use axum::{
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-const ROLES: &[&str] = &["reviewer", "operator", "admin", "finance"];
+const ROLES: &[&str] = &["support_agent", "buyer", "operator", "admin", "finance"];
 
 #[derive(Clone, Copy)]
 struct Desk {
@@ -25,14 +25,14 @@ const SUPPORT: Desk = Desk {
     title: "Support — SOLOB",
     table: "support_tickets",
     start: "/v1/support/tickets",
-    blurb: "Ticket lu dans le texte collé. Aucun message n'est envoyé. support.sla.hours et support.reply.transport restent vides tant qu'ils ne sont pas configurés.",
+    blurb: "Ticket lu dans le texte collé. Aucun message n'est envoyé.",
 };
 const PURCHASE: Desk = Desk {
     key: "achats",
     title: "Achats — SOLOB",
     table: "purchase_requests",
     start: "/v1/purchasing/requests",
-    blurb: "Demande lue dans le texte collé. Aucun fournisseur, prix ou client n'est ajouté. Aucun message n'est envoyé. purchasing.reminder.days et purchasing.budget.default_usd restent vides.",
+    blurb: "Demande lue dans le texte collé. Aucun fournisseur, prix ou client n'est ajouté. Aucun message n'est envoyé.",
 };
 
 pub async fn support_get(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {
@@ -99,7 +99,7 @@ async fn desk_get(s: &AppState, hm: &HeaderMap, desk: Desk) -> Result<Response, 
         &issued,
         user.as_ref(),
         desk.title,
-        &list_main(&issued.token, desk, &rows, None),
+        &list_main(&issued.token, desk, &rows, &load_orders(s).await, None),
     ))
 }
 
@@ -141,6 +141,7 @@ async fn desk_post(
                 &issued.token,
                 desk,
                 &rows,
+                &load_orders(s).await,
                 Some("Collez le texte. Aucun fait n'est ajouté."),
             ),
         ));
@@ -167,7 +168,13 @@ async fn desk_post(
             &issued,
             Some(u),
             desk.title,
-            &list_main(&issued.token, desk, &rows, Some(&e.message)),
+            &list_main(
+                &issued.token,
+                desk,
+                &rows,
+                &load_orders(s).await,
+                Some(&e.message),
+            ),
         ));
     }
     Ok(Redirect::to(&format!("/{}/{}", desk.key, id)).into_response())
@@ -331,54 +338,145 @@ async fn show(
     ))
 }
 
-async fn load(s: &AppState, desk: Desk) -> Result<Vec<(String, String, String)>, AppError> {
+async fn load(s: &AppState, desk: Desk) -> Result<Vec<(String, String, String, String)>, AppError> {
     let sql = format!(
-        "SELECT d.id, d.status, COALESCE(r.current_step, 'en attente du moteur') FROM {} d LEFT JOIN workflow_runs r ON r.id=d.instance_id ORDER BY d.created_at DESC LIMIT 100",
+        "SELECT d.id, d.status, COALESCE(r.current_step, ''), d.source_text FROM {} d LEFT JOIN workflow_runs r ON r.id=d.instance_id ORDER BY d.created_at DESC LIMIT 100",
         desk.table
     );
-    let rows = sqlx::query_as::<_, (String, String, String)>(&sql)
+    let rows = sqlx::query_as::<_, (String, String, String, String)>(&sql)
         .fetch_all(&s.pool)
         .await?;
     Ok(rows)
 }
 
+async fn load_orders(s: &AppState) -> Vec<(String, String, String, Option<i64>)> {
+    sqlx::query_as(
+        "SELECT COALESCE(reference, ''), COALESCE(supplier, ''), status, amount_minor FROM purchase_orders ORDER BY created_at DESC LIMIT 20",
+    )
+    .fetch_all(&s.pool)
+    .await
+    .unwrap_or_default()
+}
+
+fn subject_parts(text: &str) -> (String, String) {
+    let clean = crate::present::clean(text);
+    let (head, rest) = clean.split_once(" — ").unwrap_or((clean.as_str(), ""));
+    let reference = crate::present::human_ref(head);
+    if reference.is_empty() {
+        ("Dossier".into(), clean)
+    } else {
+        (reference, rest.to_string())
+    }
+}
+
 fn list_main(
     csrf: &str,
     desk: Desk,
-    rows: &[(String, String, String)],
+    rows: &[(String, String, String, String)],
+    orders: &[(String, String, String, Option<i64>)],
     notice: Option<&str>,
 ) -> String {
-    let mut list = String::new();
-    for (id, status, step) in rows {
-        list.push_str(&format!(
-            "<li><a href=\"/{}/{}\">{}</a> — {} — {}</li>",
+    let mut tickets = String::from(
+        "<table class=\"tbl\"><thead><tr><th>Référence</th><th>Sujet</th><th>Étape</th><th>Statut</th></tr></thead><tbody>",
+    );
+    for (id, status, step, text) in rows {
+        let (reference, subject) = subject_parts(text);
+        tickets.push_str(&format!(
+            "<tr><td><a href=\"/{}/{}\"><b>{}</b></a></td><td>{}</td><td>{}</td><td>{}</td></tr>",
             desk.key,
             ui::esc(id),
-            ui::esc(id),
-            ui::esc(status),
-            ui::esc(step)
+            ui::esc(&reference),
+            ui::esc(&subject),
+            crate::present::step_fr(step),
+            crate::present::status_pill(status)
         ));
     }
-    if list.is_empty() {
-        list.push_str("<li>Aucun dossier.</li>");
+    if rows.is_empty() {
+        tickets.push_str("<tr><td colspan=\"4\">Aucun dossier.</td></tr>");
     }
+    tickets.push_str("</tbody></table>");
+    let mut pos = String::from(
+        "<table class=\"tbl\"><thead><tr><th>Bon</th><th>Fournisseur</th><th>Montant (USD)</th><th>Statut</th></tr></thead><tbody>",
+    );
+    for (reference, supplier, status, amount) in orders {
+        let shown = if reference.is_empty() {
+            "Bon de commande".into()
+        } else {
+            reference.clone()
+        };
+        let money = amount
+            .map(crate::present::usd_cents)
+            .unwrap_or_else(|| "—".into());
+        pos.push_str(&format!(
+            "<tr><td><b>{}</b></td><td>{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
+            ui::esc(&shown),
+            ui::esc(&crate::present::clean(supplier)),
+            ui::esc(&money),
+            crate::present::status_pill(status)
+        ));
+    }
+    if orders.is_empty() {
+        pos.push_str("<tr><td colspan=\"4\">Aucun bon de commande.</td></tr>");
+    }
+    pos.push_str("</tbody></table>");
+    let open_n = rows
+        .iter()
+        .filter(|(_, status, _, _)| status == "open")
+        .count();
+    let kpis = format!(
+        "<div class=\"grid g4\">{}{}{}{}</div>",
+        crate::present::kpi("Ouverts", &open_n.to_string(), "dans cette file"),
+        crate::present::kpi("Dossiers", &rows.len().to_string(), "au total"),
+        crate::present::kpi("Bons", &orders.len().to_string(), "achats"),
+        crate::present::kpi(
+            if desk.key == "support" {
+                "Délai de réponse"
+            } else {
+                "Délai de relance"
+            },
+            "à définir",
+            "par l'administration"
+        )
+    );
+    let settings = if desk.key == "support" {
+        format!(
+            "<p>{}</p><p>{}</p>",
+            ui::esc(&crate::present::setting_line("Délai de réponse", None)),
+            ui::esc(&crate::present::setting_line("Canal de réponse", None))
+        )
+    } else {
+        format!(
+            "<p>{}</p><p>{}</p>",
+            ui::esc(&crate::present::setting_line("Délai de relance", None)),
+            ui::esc(&crate::present::setting_line("Budget par défaut", None))
+        )
+    };
     let alert = notice
         .map(|m| format!("<p class=\"alert\">{}</p>", ui::esc(m)))
         .unwrap_or_default();
-    format!(
-        "<article class=\"sheet\"><div class=\"wrap\"><h1>{}</h1><p>{}</p>{alert}\
-<form class=\"form\" method=\"post\" action=\"/{}\">\
+    let form = crate::present::fold(
+        "Nouveau dossier",
+        &format!(
+            "<form class=\"form\" method=\"post\" action=\"/{}\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
 <label>Texte<textarea name=\"source_text\" required maxlength=\"20000\"></textarea></label>\
-<button>Enregistrer</button></form><ul>{list}</ul></div></article>",
+<button>Enregistrer</button></form>",
+            desk.key,
+            ui::esc(csrf)
+        ),
+    );
+    format!(
+        "<article class=\"sheet\"><div class=\"wrap\"><h1>{}</h1><p>{}</p>{alert}\
+{kpis}\
+{settings}\
+<div class=\"grid g2\"><div class=\"card\"><h3>File</h3>{tickets}</div><div class=\"card\"><h3>Bons de commande</h3>{pos}</div></div>\
+{form}</div></article>",
         if desk.key == "support" {
             "Support"
         } else {
             "Achats"
         },
         ui::esc(desk.blurb),
-        desk.key,
-        ui::esc(csrf),
     )
 }
 
@@ -414,7 +512,7 @@ async fn detail(
     Ok(Some(format!(
         "<article class=\"sheet\"><div class=\"wrap\"><h1>{}</h1><p>{} — {}</p>{alert}\
 <pre>{}</pre><pre>{}</pre><h2>Texte reçu</h2><pre>{}</pre>{}{}<p><a href=\"/{}\">Retour</a></p></div></article>",
-        ui::esc(&doc_id), ui::esc(&status), ui::esc(&step), ui::esc(note), ui::esc(draft), ui::esc(&source),
+        ui::esc(&crate::present::display_title(&crate::present::human_ref(&source), "Dossier")), crate::present::status_pill(&status), ui::esc(crate::present::step_fr(&step)), ui::esc(&crate::present::public_text(note)), ui::esc(&crate::present::public_text(draft)), ui::esc(&crate::present::public_text(&source)),
         crate::screens_ui::why_from_value(&ctx),
         forms(csrf, desk, &doc_id, &step, role), desk.key,
     )))
@@ -447,7 +545,7 @@ fn forms(csrf: &str, desk: Desk, id: &str, step: &str, role: &str) -> String {
         out.push_str(&format!(
             "<form class=\"form\" method=\"post\" action=\"/{}/{id}\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
-<label>Centimes<input name=\"amount_cents\" inputmode=\"numeric\"></label>\
+<label>Montant (USD)<input name=\"amount_cents\" inputmode=\"numeric\"></label>\
 <button name=\"decision\" value=\"save_amount\">Enregistrer le montant</button></form>",
             desk.key,
             id = ui::esc(id),

@@ -114,6 +114,89 @@ pub async fn render(
     let doc_sel = format!("<label>Document source<select name=\"documentId\"><option value=\"\">— aucun —</option>{docs}</select></label>");
     let subj = options(&cat["subjects"], "name", &s_(&prof, "primary_subject_id"));
     let mut out = String::new();
+    let acts: Vec<String> = sqlx::query_scalar(
+        "SELECT summary FROM school_learning_activities WHERE user_id=$1 ORDER BY created_at DESC LIMIT 6",
+    )
+    .bind(&u.id)
+    .fetch_all(&s.pool)
+    .await
+    .unwrap_or_default();
+    let institution = crate::present::clean(&s_(&prof, "institution_name"));
+    let mut courses = String::from("<div class=\"card\"><h3>Mes cours</h3>");
+    if acts.is_empty() {
+        courses.push_str("<p class=\"empty\">Aucun cours n'est encore au dossier.</p>");
+    }
+    for summary in acts.iter().filter(|s| s.contains("Module")) {
+        let clean = crate::present::clean(summary);
+        let pct = clean
+            .split('%')
+            .next()
+            .map(str::trim)
+            .and_then(|s| s.rsplit(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse::<i64>().ok())
+            .unwrap_or(0);
+        let word = clean.split([' ', '·']).next().unwrap_or("Cours");
+        let initials: String = word.chars().take(2).collect::<String>().to_uppercase();
+        courses.push_str(&format!(
+            "<div class=\"course\"><div class=\"cv amber\">{}</div><div><div>{}</div>{}</div><b class=\"num\">{} %</b></div>",
+            esc(&initials),
+            esc(&clean),
+            crate::present::bar(pct),
+            pct
+        ));
+    }
+    courses.push_str("</div>");
+    let homework: Vec<String> = sqlx::query_scalar(
+        "SELECT e.title FROM school_exercises e WHERE e.title ILIKE '%devoir%' AND NOT EXISTS (\
+         SELECT 1 FROM school_exercise_submissions s WHERE s.exercise_id = e.id AND s.student_user_id = $1\
+         ) ORDER BY e.created_at DESC LIMIT 6",
+    )
+    .bind(&u.id)
+    .fetch_all(&s.pool)
+    .await
+    .unwrap_or_default();
+    let mut devoirs = String::from("<div class=\"card\"><h3>Devoirs à rendre</h3>");
+    if homework.is_empty() {
+        devoirs.push_str("<p class=\"empty\">Aucun devoir en attente.</p>");
+    }
+    for title in &homework {
+        devoirs.push_str(&format!(
+            "<div class=\"row\"><div><b>{}</b><div class=\"muted\">À rendre</div></div><span class=\"sp\"></span><a class=\"btn sm\" href=\"/school\">Ouvrir</a></div>",
+            esc(&crate::present::clean(title))
+        ));
+    }
+    devoirs.push_str("</div>");
+    let side = if u.role == "teacher" || u.role == "admin" {
+        let copies: Vec<(String, i32, i32)> = sqlx::query_as(
+            "SELECT e.title, s.score::int, s.max_score::int FROM school_exercise_submissions s JOIN school_exercises e ON e.id = s.exercise_id ORDER BY s.created_at DESC LIMIT 8",
+        )
+        .fetch_all(&s.pool)
+        .await
+        .unwrap_or_default();
+        let mut q = String::from("<div class=\"card\"><h3>File de correction</h3>");
+        if copies.is_empty() {
+            q.push_str("<p class=\"empty\">Aucune copie en attente.</p>");
+        }
+        for (title, score, max) in &copies {
+            q.push_str(&format!(
+                "<div class=\"row\"><div><b>{}</b><div class=\"muted\">Pré-corrigée · {} / {}</div></div><span class=\"sp\"></span><a class=\"btn sm\" href=\"/school\">Ouvrir</a></div>",
+                esc(&crate::present::clean(title)),
+                score,
+                max
+            ));
+        }
+        q.push_str("</div>");
+        let chart = grade_chart(s).await;
+        let classes = class_table(s).await;
+        let kpis = teacher_kpis(s).await;
+        format!("{kpis}<div class=\"grid g-split\"><div class=\"card\"><h3>Classes</h3>{classes}</div>{q}</div>{chart}")
+    } else {
+        format!(
+            "<div class=\"grid g-split\">{courses}<div class=\"col\">{devoirs}<div class=\"card\"><h3>Prochain examen</h3><p>Examens blancs chronométrés, corrigés côté serveur.</p><p><a class=\"btn sm\" href=\"/school/exams\">Voir les consignes</a></p></div><div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Tuteur SOLOB AI</div><p>Le tuteur explique et fait réviser. Il ne note pas à ta place.</p></div></div></div>"
+        )
+    };
+    let dash = side;
+    out += &dash;
     if let Some((ok, m)) = flash {
         out += &format!(
             "<div class=\"card {}\" role=\"status\">{}</div>",
@@ -125,23 +208,32 @@ pub async fn render(
         out += &r;
     }
     let ps = &ws["progressSummary"];
-    out += &format!("<div class=\"card\"><h2>Progression</h2><p>Activités : {} · Documents : {} · Exercices notés : {} · Moyenne : {} % · Progression cumulée : {}/100</p></div>",
-        esc(&s_(ps, "totalActivities")), esc(&s_(ps, "documentsUploaded")), esc(&s_(ps, "exercisesCompleted")), esc(&s_(ps, "averageScorePercentage")), esc(&s_(ps, "cumulativeProgressScore")));
-    out += &format!("<div class=\"card\"><h2>Profil académique</h2><form method=\"post\" action=\"/school/profile\">{hidden}\
+    if u.role != "teacher" && u.role != "admin" {
+        let moyenne = crate::present::fr_percent(&s_(ps, "averageScorePercentage"));
+        let progression = format!("{}/100", s_(ps, "cumulativeProgressScore"));
+        out += &format!(
+            "<div class=\"grid g4\">{}{}{}{}</div>",
+            crate::present::kpi("Moyenne", &moyenne, "de tes copies"),
+            crate::present::kpi("Progression", &progression, "cumulée"),
+            crate::present::kpi("Activités", &s_(ps, "totalActivities"), "au dossier"),
+            crate::present::kpi("Exercices notés", &s_(ps, "exercisesCompleted"), "corrigés")
+        );
+    }
+    out += &format!("<details class=\"fold\"><summary>Profil académique</summary><div class=\"fold-b\"><form method=\"post\" action=\"/school/profile\">{hidden}\
 <label>Pays<input name=\"country\" value=\"{}\" required maxlength=\"64\"></label>\
 <label>Programme<select name=\"curriculumId\">{}</select></label><label>Niveau<select name=\"levelId\">{}</select></label>\
 <label>Matière principale<select name=\"primarySubjectId\">{subj}</select></label>\
-<label>Établissement<input name=\"institutionName\" value=\"{}\" maxlength=\"200\"></label><button>Enregistrer</button></form></div>",
+<label>Établissement<input name=\"institutionName\" value=\"{}\" maxlength=\"200\"></label><button>Enregistrer</button></form></div></details>",
         esc(&s_(&prof, "country")), options(&cat["curricula"], "name", &s_(&prof, "curriculum_id")), options(&cat["levels"], "name", &s_(&prof, "level_id")),
-        esc(&s_(&prof, "institution_name")));
+        esc(&institution));
     let teacher = if u.role == "teacher" || u.role == "admin" {
         "<label><input type=\"checkbox\" name=\"isTeacherResource\" value=\"true\"> Ressource enseignant (visible par les élèves)</label>"
     } else {
         ""
     };
-    out += &format!("<div class=\"card\"><h2>Déposer un document de cours</h2><p>Formats : txt, md, csv, json, pdf, wav, mp3 — 10 Mo max. Les exécutables et scripts sont refusés.</p>\
+    out += &format!("<details class=\"fold\"><summary>Déposer un document de cours</summary><div class=\"fold-b\"><p>Formats : txt, md, csv, json, pdf, wav, mp3 — 10 Mo max. Les exécutables et scripts sont refusés.</p>\
 <form method=\"post\" action=\"/school/upload\" enctype=\"multipart/form-data\">{hidden}<label>Titre<input name=\"title\" required minlength=\"2\" maxlength=\"200\"></label>\
-<label>Matière<select name=\"subjectId\"><option value=\"\">—</option>{subj}</select></label><label>Fichier<input type=\"file\" name=\"file\" required></label>{teacher}<button>Déposer</button></form></div>");
+<label>Matière<select name=\"subjectId\"><option value=\"\">—</option>{subj}</select></label><label>Fichier<input type=\"file\" name=\"file\" required></label>{teacher}<button>Déposer</button></form></div></details>");
     out += &format!("<div class=\"card\"><h2>Explication sourcée</h2><form method=\"post\" action=\"/school/explain\">{hidden}\
 <label>Question<textarea name=\"question\" required minlength=\"3\" maxlength=\"12000\"></textarea></label>{doc_sel}<button>Expliquer</button></form></div>");
     let mts: String = [
@@ -185,7 +277,123 @@ pub async fn render(
         );
     }
     out += "</ul></div>";
-    Ok(crate::ui::page("SOLOB School", &format!("<div class=\"card\"><h1>SOLOB School</h1><p>Espace strictement académique de {} ({}). Mode IA : démonstration déterministe (aucun fournisseur externe).</p></div>{out}", esc(&u.full_name), esc(&u.role))))
+    let band = if u.role == "teacher" {
+        format!("<div class=\"heroband hb-amber\"><div><h2>Tableau de bord · {}</h2><p>Espace enseignant : classes, corrections et examens. Distinct de l'accueil étudiant.</p></div></div>", esc(&crate::present::clean(&u.full_name)))
+    } else {
+        format!("<div class=\"heroband hb-amber\"><div><h2>Bonne reprise, {}</h2><p>Cours, examens et tuteur. Le tuteur explique ; il ne note pas à ta place.</p></div></div>", esc(&crate::present::clean(&u.full_name)))
+    };
+    let title = if u.role == "teacher" {
+        "Tableau de bord enseignant"
+    } else {
+        "Accueil étudiant"
+    };
+    Ok(crate::ui::app_page(
+        u,
+        &csrf,
+        title,
+        &format!("{band}{out}"),
+    ))
+}
+
+async fn teacher_kpis(s: &AppState) -> String {
+    let classes: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM school_exercises")
+        .fetch_one(&s.pool)
+        .await
+        .unwrap_or(0);
+    let copies: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM school_exercise_submissions")
+            .fetch_one(&s.pool)
+            .await
+            .unwrap_or(0);
+    let students: i64 = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT student_user_id)::bigint FROM school_exercise_submissions",
+    )
+    .fetch_one(&s.pool)
+    .await
+    .unwrap_or(0);
+    let avg: Option<f64> =
+        sqlx::query_scalar("SELECT AVG(percentage)::float8 FROM school_exercise_submissions")
+            .fetch_one(&s.pool)
+            .await
+            .ok()
+            .flatten();
+    let moyenne = crate::present::fr_percent(&avg.unwrap_or(0.0).to_string());
+    format!(
+        "<div class=\"grid g4\">{}{}{}{}</div>",
+        crate::present::kpi("Classes", &classes.to_string(), "cours ouverts"),
+        crate::present::kpi("Copies", &copies.to_string(), "dans la file"),
+        crate::present::kpi("Moyenne", &moyenne, "toutes copies"),
+        crate::present::kpi("Élèves", &students.to_string(), "avec une copie")
+    )
+}
+
+async fn class_table(s: &AppState) -> String {
+    let rows: Vec<(String, i64, f64)> = sqlx::query_as(
+        "SELECT e.title, COUNT(DISTINCT s.student_user_id)::bigint, COALESCE(AVG(s.percentage), 0)::float8 \
+         FROM school_exercises e LEFT JOIN school_exercise_submissions s ON s.exercise_id = e.id \
+         GROUP BY e.id, e.title ORDER BY e.title LIMIT 12",
+    )
+    .fetch_all(&s.pool)
+    .await
+    .unwrap_or_default();
+    let mut html = String::from(
+        "<table class=\"tbl\"><thead><tr><th>Cours</th><th>Élèves</th><th>Moyenne</th></tr></thead><tbody>",
+    );
+    if rows.is_empty() {
+        html.push_str("<tr><td colspan=\"3\">Aucun cours.</td></tr>");
+    }
+    for (title, students, avg) in &rows {
+        html.push_str(&format!(
+            "<tr><td><strong>{}</strong></td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
+            esc(&crate::present::clean(title)),
+            students,
+            esc(&crate::present::fr_percent(&avg.to_string()))
+        ));
+    }
+    html.push_str("</tbody></table>");
+    html
+}
+
+async fn grade_chart(s: &AppState) -> String {
+    let scores: Vec<f64> =
+        sqlx::query_scalar("SELECT percentage::float8 FROM school_exercise_submissions")
+            .fetch_all(&s.pool)
+            .await
+            .unwrap_or_default();
+    let bands: [(&str, f64, f64); 5] = [
+        ("Moins de 50 %", 0.0, 50.0),
+        ("50 à 64 %", 50.0, 65.0),
+        ("65 à 74 %", 65.0, 75.0),
+        ("75 à 84 %", 75.0, 85.0),
+        ("85 % et plus", 85.0, 101.0),
+    ];
+    let counts: Vec<i64> = bands
+        .iter()
+        .map(|(_, a, b)| scores.iter().filter(|n| **n >= *a && **n < *b).count() as i64)
+        .collect();
+    let max = counts.iter().copied().max().unwrap_or(0).max(1);
+    let mut bars = String::from("<div class=\"bars tall\">");
+    let mut labels = String::from("<div class=\"row\">");
+    for (i, (name, _, _)) in bands.iter().enumerate() {
+        let h = ((counts[i] as f64 / max as f64) * 100.0).round() as i64;
+        let cls = match h {
+            0..=8 => "h0",
+            9..=24 => "h1",
+            25..=44 => "h2",
+            45..=64 => "h3",
+            65..=84 => "h4",
+            _ => "h5",
+        };
+        bars.push_str(&format!("<i class=\"{cls}\"></i>"));
+        labels.push_str(&format!(
+            "<span class=\"muted\">{} · {}</span>",
+            esc(name),
+            counts[i]
+        ));
+    }
+    bars.push_str("</div>");
+    labels.push_str("</div>");
+    format!("<div class=\"card\"><h3>Répartition des notes</h3>{bars}{labels}<p class=\"muted\">Chaque barre compte les copies de démonstration dans une tranche.</p></div>")
 }
 
 pub async fn ui_school(State(s): State<AppState>, hm: HeaderMap) -> Result<Response, AppError> {

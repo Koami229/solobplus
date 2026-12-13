@@ -190,7 +190,7 @@ async fn shared_inbox_keeps_finance_approval_away_from_admin() {
     .await;
     assert_eq!(st, StatusCode::OK, "{cmd}");
     assert!(cmd.contains("Chronologie"));
-    assert!(cmd.contains("finance_document"));
+    assert!(cmd.contains("Document financier"));
     assert!(cmd.contains("Aucun coût n'est enregistré"));
     assert!(!cmd.contains("value=\"approve\""));
 

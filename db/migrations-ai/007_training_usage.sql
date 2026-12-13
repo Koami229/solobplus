@@ -39,3 +39,16 @@ BEGIN
   END LOOP;
   RETURN n;
 END $$;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_app') THEN
+    EXECUTE 'GRANT ALL ON TABLE contribution_training_audit TO solob_app';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_worker') THEN
+    EXECUTE 'GRANT ALL ON TABLE contribution_training_audit TO solob_worker';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solob_readonly') THEN
+    EXECUTE 'GRANT SELECT ON TABLE contribution_training_audit TO solob_readonly';
+  END IF;
+END $$;

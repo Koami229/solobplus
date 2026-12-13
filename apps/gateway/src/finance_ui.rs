@@ -9,7 +9,7 @@ use axum::{
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-const ROLES: &[&str] = &["reviewer", "operator", "admin", "finance"];
+const ROLES: &[&str] = &["finance", "admin", "operator", "buyer"];
 const KINDS: &[(&str, &str)] = &[
     ("payable", "Facture fournisseur"),
     ("receivable", "Facture client"),
@@ -330,22 +330,26 @@ struct DocRow {
     kind: String,
     status: String,
     step: String,
+    label: String,
+    extracted: serde_json::Value,
 }
 
 async fn load_documents(s: &AppState) -> Result<Vec<DocRow>, AppError> {
-    let rows = sqlx::query_as::<_, (String, String, String, Option<String>)>(
-        "SELECT d.id, d.kind, d.status, r.current_step FROM finance_documents d \
+    let rows = sqlx::query_as::<_, (String, String, String, Option<String>, String, String)>(
+        "SELECT d.id, d.kind, d.status, r.current_step, left(d.source_text, 120), d.extracted::text FROM finance_documents d \
          LEFT JOIN workflow_runs r ON r.id = d.instance_id ORDER BY d.created_at DESC LIMIT 100",
     )
     .fetch_all(&s.pool)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, kind, status, step)| DocRow {
+        .map(|(id, kind, status, step, label, extracted)| DocRow {
             id,
             kind,
             status,
             step: step.unwrap_or_else(|| "en attente du moteur".into()),
+            label,
+            extracted: serde_json::from_str(&extracted).unwrap_or_else(|_| serde_json::json!({})),
         })
         .collect())
 }
@@ -378,6 +382,89 @@ async fn instance_for(s: &AppState, id: &str) -> Result<Option<String>, AppError
     Ok(batch)
 }
 
+fn doc_cents(row: &DocRow) -> i64 {
+    if let Some(total) = crate::present::ctx_i64(&row.extracted, "total_minor") {
+        if total != 0 {
+            return total;
+        }
+    }
+    if let Some(amount) = crate::present::ctx_i64(&row.extracted, "extracted_amount_minor") {
+        if amount != 0 {
+            return amount;
+        }
+    }
+    row.extracted
+        .get("lines")
+        .and_then(|v| v.as_array())
+        .map(|lines| {
+            lines
+                .iter()
+                .filter_map(|line| {
+                    line.as_array()
+                        .and_then(|pair| pair.get(1))
+                        .and_then(crate::present::value_i64)
+                })
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+fn doc_title(row: &DocRow) -> String {
+    let from_json = crate::present::ctx_str(&row.extracted, "title");
+    if !from_json.is_empty() {
+        return crate::present::clean(from_json);
+    }
+    let who = {
+        let party = crate::present::ctx_str(&row.extracted, "counterparty");
+        if party.is_empty() {
+            crate::present::ctx_str(&row.extracted, "who")
+        } else {
+            party
+        }
+    };
+    if !who.is_empty() {
+        return format!("Facture · {}", crate::present::clean(who));
+    }
+    crate::present::display_title(
+        &crate::present::public_text(&row.label),
+        "Montant à valider",
+    )
+}
+
+fn finance_side(row: &DocRow) -> String {
+    let mut lines = String::new();
+    if let Some(items) = row.extracted.get("lines").and_then(|v| v.as_array()) {
+        for line in items {
+            let Some(pair) = line.as_array() else {
+                continue;
+            };
+            let name = pair.first().and_then(|v| v.as_str()).unwrap_or("");
+            let cents = pair.get(1).and_then(crate::present::value_i64).unwrap_or(0);
+            lines.push_str(&format!(
+                "<div class=\"row\"><span class=\"muted\">{}</span><span class=\"sp\"></span><b class=\"num\">{}</b></div>",
+                ui::esc(&crate::present::clean(name)),
+                ui::esc(&crate::present::usd_cents(cents))
+            ));
+        }
+    }
+    let note = crate::present::clean(crate::present::ctx_str(&row.extracted, "note"));
+    let note = if note.is_empty() {
+        "Ouvrez le dossier pour enregistrer ou valider le montant. Le paiement reste simulé.".into()
+    } else {
+        note
+    };
+    format!(
+        "<div class=\"card\"><div class=\"faint\">{}</div><h3>{}</h3>{lines}\
+<div class=\"row\"><b>Montant à valider (USD)</b><span class=\"sp\"></span><span class=\"num\">{}</span></div></div>\
+<div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Contrôle de l'IA</div><p>{note}</p></div>\
+<p><a class=\"btn primary\" href=\"/finance/{}\">Valider le montant</a></p>",
+        ui::esc(crate::present::ctx_str(&row.extracted, "ref")),
+        ui::esc(&doc_title(row)),
+        ui::esc(&crate::present::usd_cents(doc_cents(row))),
+        ui::esc(&row.id)
+    )
+}
+
 fn list_main(
     csrf: &str,
     rows: &[DocRow],
@@ -388,28 +475,81 @@ fn list_main(
     for (key, label) in KINDS {
         kinds.push_str(&format!("<option value=\"{key}\">{label}</option>"));
     }
-    let mut list = String::new();
+    let mut list = String::from(
+        "<table class=\"tbl\"><thead><tr><th>Élément</th><th>Montant (USD)</th><th>Contrôle</th><th>Statut</th></tr></thead><tbody>",
+    );
+    let mut open_cents: i64 = 0;
+    let mut open_n = 0i64;
+    let mut gaps = 0i64;
     for row in rows {
+        let cents = doc_cents(row);
+        if row.status == "open" {
+            open_cents += cents;
+            open_n += 1;
+        }
+        let ai = crate::present::ctx_str(&row.extracted, "ai");
+        if ai == "warn" {
+            gaps += 1;
+        }
+        let control = if ai == "ok" {
+            crate::present::pill("Conforme", "ok")
+        } else if ai == "warn" {
+            crate::present::pill("Écart", "warn")
+        } else {
+            crate::present::pill("À examiner", "")
+        };
+        let who = crate::present::clean(crate::present::ctx_str(&row.extracted, "who"));
+        let _kind = &row.kind;
+        let title = doc_title(row);
+        let reference = {
+            let r = crate::present::ctx_str(&row.extracted, "ref");
+            if r.is_empty() {
+                crate::present::human_ref(&title)
+            } else {
+                r.to_string()
+            }
+        };
         list.push_str(&format!(
-            "<li><a href=\"/finance/{}\">{}</a> — {} — {} — {}</li>",
+            "<tr><td><a href=\"/finance/{}\"><b>{}</b></a><div class=\"faint\">{}</div></td><td class=\"num\"><b>{}</b></td><td>{}</td><td>{}</td></tr>",
             ui::esc(&row.id),
-            ui::esc(&row.id),
-            ui::esc(&row.kind),
-            ui::esc(&row.status),
-            ui::esc(&row.step),
+            ui::esc(&title),
+            ui::esc(&format!(
+                "{} · {}",
+                if who.is_empty() { reference } else { who },
+                crate::present::step_fr(&row.step)
+            )),
+            ui::esc(&crate::present::usd_cents(cents)),
+            control,
+            crate::present::status_pill(&row.status)
         ));
     }
-    if list.is_empty() {
-        list.push_str("<li>Aucun document.</li>");
+    if rows.is_empty() {
+        list.push_str("<tr><td colspan=\"4\">Aucun document.</td></tr>");
     }
+    list.push_str("</tbody></table>");
+    let first = rows.first();
+    let detail = match first {
+        Some(row) => finance_side(row),
+        None => "<div class=\"card\"><h3>Valider le montant</h3><p class=\"empty\">Aucun montant n'est proposé tant qu'un document n'est pas ouvert.</p></div>".into(),
+    };
+    let kpis = format!(
+        "<div class=\"grid g4\">{}{}{}{}</div>",
+        crate::present::kpi(
+            "À valider",
+            &crate::present::usd_cents(open_cents),
+            &format!("{open_n} éléments")
+        ),
+        crate::present::kpi("Documents ouverts", &open_n.to_string(), "en attente"),
+        crate::present::kpi("Écarts signalés", &gaps.to_string(), "à examiner"),
+        crate::present::kpi("Délai de relance", "à définir", "par l'administration")
+    );
     let mut lots = String::new();
     for (id, status, amount) in batches {
         lots.push_str(&format!(
-            "<li><a href=\"/finance/{}\">Lot {}</a> — {} — {} centimes</li>",
+            "<li><a href=\"/finance/{}\">Lot</a> — {} — {}</li>",
             ui::esc(id),
-            ui::esc(id),
-            ui::esc(status),
-            amount,
+            crate::present::status_pill(status),
+            ui::esc(&crate::present::usd_cents(*amount)),
         ));
     }
     if lots.is_empty() {
@@ -419,17 +559,20 @@ fn list_main(
         .map(|m| format!("<p class=\"alert\">{}</p>", ui::esc(m)))
         .unwrap_or_default();
     format!(
-        "<article class=\"sheet\"><div class=\"wrap\"><h1>Finance</h1>\
-<p>Paiement simulé uniquement. Aucune passerelle n'est branchée. Les clés finance.variance.tolerance_pct, finance.reminder.days, finance.payment.provider, finance.mobile_money et finance.extraction.model restent vides tant qu'elles ne sont pas configurées.</p>\
+        "<article class=\"sheet\"><div class=\"wrap\"><div class=\"ph\"><div><h1>Validation des montants</h1><div class=\"sub\">Comptabilité et Finance valide chaque montant en USD. Le paiement reste simulé.</div></div></div>\
+<p>Paiement simulé uniquement. Aucune passerelle n'est branchée.</p>\
+<p>{}</p><p>{}</p><p>{}</p><p>{}</p><p>{}</p>\
 {alert}\
-<h2>Déposer un document</h2>\
+{kpis}\
+<div class=\"grid g-split\"><div class=\"card\">{list}</div><div class=\"col\">{detail}</div></div>\
+<details class=\"fold\"><summary>Déposer un document</summary><div class=\"fold-b\">\
 <form class=\"form\" method=\"post\" action=\"/finance\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"form\" value=\"document\">\
 <label>Type<select name=\"kind\">{kinds}</select></label>\
 <label>Nom de fichier (facultatif)<input name=\"filename\" maxlength=\"200\"></label>\
 <label>Texte du document<textarea name=\"source_text\" required maxlength=\"20000\"></textarea></label>\
-<button>Enregistrer</button></form>\
-<h2>Documents</h2><ul>{list}</ul>\
+<button>Enregistrer</button></form></div></details>\
+<h2>Documents</h2>\
 <h2>Lot de rémunération</h2>\
 <p>Indiquez des rémunérations déjà enregistrées, en dollars, approuvées. Le total est leur somme. Deux personnes de la comptabilité, autres que le demandeur, valident. Le virement reste simulé.</p>\
 <form class=\"form\" method=\"post\" action=\"/finance\">\
@@ -437,6 +580,11 @@ fn list_main(
 <label>Identifiants<textarea name=\"compensation_ids\"></textarea></label>\
 <button>Ouvrir le lot</button></form>\
 <h2>Lots</h2><ul>{lots}</ul></div></article>",
+        ui::esc(&crate::present::setting_line("Écart toléré", None)),
+        ui::esc(&crate::present::setting_line("Délai de relance", None)),
+        ui::esc(&crate::present::setting_line("Prestataire de paiement", None)),
+        ui::esc(&crate::present::setting_line("Paiement mobile", None)),
+        ui::esc(&crate::present::setting_line("Lecture automatique", None)),
         ui::esc(csrf),
         ui::esc(csrf),
     )
@@ -467,24 +615,23 @@ async fn detail_html(
         let note = ctx["extraction_note"]
             .as_str()
             .unwrap_or("Lecture pas encore enregistrée.");
-        let amount = ctx["extracted_amount_minor"].as_i64();
+        let amount = crate::present::ctx_i64(&ctx, "extracted_amount_minor");
         let amount_txt = match amount {
-            Some(n) => n.to_string(),
+            Some(n) => crate::present::usd_cents(n),
             None => "absent du document".into(),
         };
         return Ok(Some(format!(
-            "<article class=\"sheet\"><div class=\"wrap\"><h1>{}</h1>\
+            "<article class=\"sheet\"><div class=\"wrap\"><h1>Document financier</h1>\
 <p>{} — {} — {}</p>{alert}\
 <h2>Lecture</h2><pre>{}</pre>\
-<p>Montant lu en centimes : {}</p>\
+<p>Montant lu : {}</p>\
 <p>Rapprochement : {}</p>\
 <h2>Anomalies</h2>{}{}<h2>Texte reçu</h2><pre>{}</pre>\
 {forms}<p><a href=\"/finance\">Retour</a></p></div></article>",
-            ui::esc(&doc_id),
-            ui::esc(&kind),
-            ui::esc(&status),
-            ui::esc(&step),
-            ui::esc(note),
+            crate::present::status_pill(&kind),
+            crate::present::status_pill(&status),
+            ui::esc(crate::present::step_fr(&step)),
+            ui::esc(&crate::present::public_text(note)),
             ui::esc(&amount_txt),
             ui::esc(
                 ctx["match_status"]
@@ -493,7 +640,7 @@ async fn detail_html(
             ),
             anomalies,
             crate::screens_ui::why_from_value(&ctx),
-            ui::esc(&source),
+            ui::esc(&crate::present::public_text(&source)),
         )));
     }
     let batch = sqlx::query_as::<_, (String, String, i64, Option<String>)>(

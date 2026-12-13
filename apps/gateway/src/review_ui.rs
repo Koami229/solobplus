@@ -121,20 +121,31 @@ async fn render_queue(
         })
         .unwrap_or_default();
     match &langs {
-        None => out += "<div class=\"card\"><p class=\"err\">Votre compte n'a pas d'habilitation de relecture IA active. Demandez-la à un administrateur.</p></div>",
+        None => out += "<div class=\"card fill\"><h2>File de revue</h2><p class=\"err\">Votre compte n'a pas d'habilitation de relecture IA active. Demandez-la à un administrateur.</p><p class=\"empty\">La file, les décisions et l'accord entre relecteurs s'afficheront ici dès qu'une habilitation est active.</p></div>",
         Some(l) => {
             let rows = sqlx::query("SELECT i.item_id, i.kind, i.language, i.status, i.payload->>'title' AS title FROM ai_review_items i \
                  WHERE i.status IN ('pending','in_review') AND (cardinality($2::text[]) = 0 OR i.language = ANY($2)) \
                  AND NOT EXISTS (SELECT 1 FROM ai_reviews r WHERE r.item_id=i.item_id AND r.reviewer_id=$1) \
                  ORDER BY i.created_at, i.item_id LIMIT 50").bind(&u.id).bind(l).fetch_all(&s.pool).await?;
-            out += &format!("<div class=\"card\"><h2>File de relecture ({} items)</h2><p>Langues : {}</p><table><tr><th>Item</th><th>Type</th><th>Langue</th><th>Titre</th></tr>",
+            out += &format!("<div class=\"card\"><h2>File de relecture ({})</h2><p>Langues : {}</p><table class=\"tbl\"><thead><tr><th>Élément</th><th>Type</th><th>Langue</th><th>Statut</th></tr></thead><tbody>",
                 rows.len(), if l.is_empty() { "toutes".into() } else { esc(&l.join(", ")) });
             for r in &rows {
                 let id: String = r.get("item_id");
-                out += &format!("<tr><td><a href=\"/review/item/{0}\">{0}</a></td><td>{1}</td><td>{2}</td><td>{3}</td></tr>",
-                    esc(&id), esc(&r.get::<String, _>("kind")), esc(&r.get::<String, _>("language")), esc(&r.get::<Option<String>, _>("title").unwrap_or_default()));
+                let title = crate::present::clean(&r.get::<Option<String>, _>("title").unwrap_or_default());
+                let title = if title.is_empty() { "Élément à relire".into() } else { title };
+                let kind = match r.get::<String, _>("kind").as_str() {
+                    "question" => "Question",
+                    "answer" => "Réponse",
+                    "translation" => "Traduction",
+                    "explanation" => "Explication",
+                    "correction" => "Correction",
+                    "resource" => "Ressource",
+                    _ => "Élément",
+                };
+                out += &format!("<tr><td><a href=\"/review/item/{}\">{}</a></td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    esc(&id), esc(&title), kind, esc(&r.get::<String, _>("language")), crate::present::status_pill(&r.get::<String, _>("status")));
             }
-            out += "</table></div>";
+            out += "</tbody></table></div>";
         }
     }
     if u.role == "admin" {
@@ -154,8 +165,8 @@ async fn render_queue(
         }
         out += "</table></div>";
     }
-    Ok(crate::ui::page(TITLE, &format!("<div class=\"card\"><h1>{TITLE}</h1><p>Relecteur : {} ({}). Double relecture en aveugle : les décisions des autres relecteurs ne sont pas affichées.</p></div>{out}",
-        esc(&u.full_name), esc(&u.role))))
+    Ok(crate::ui::app_page(&u, &crypto::derive_csrf_token(&s.cfg.session_secret, &tok), TITLE, &format!("<div class=\"card\"><h1>{TITLE}</h1><p>Relecteur : {} ({}). Double relecture en aveugle : les décisions des autres relecteurs ne sont pas affichées.</p></div>{out}",
+        crate::present::esc_clean(&u.full_name), esc(crate::present::role_fr(&u.role)))))
 }
 
 pub async fn ui_review_item(
@@ -182,7 +193,8 @@ pub async fn ui_review_item(
 <label>Décision<select name=\"decision\"><option value=\"accept\">Accepter</option><option value=\"needs_fix\">À corriger</option><option value=\"reject\">Rejeter</option></select></label>\
 <label>Note (1-5, facultatif)<input name=\"score\" type=\"number\" min=\"1\" max=\"5\"></label>\
 <label>Commentaire<textarea name=\"comment\" maxlength=\"4000\"></textarea></label><button>Enregistrer ma relecture</button></form>", hidden(&s, &tok), esc(&id)) };
-        Ok(crate::ui::page(TITLE, &format!("<div class=\"card\"><h1>Item {}</h1><p>Type : {} · Langue : {} · Source : {}</p><dl>{fields}</dl>{form}<p><a href=\"/review\">Retour à la file</a></p></div>",
+        let csrf = crypto::derive_csrf_token(&s.cfg.session_secret, &tok);
+        Ok(crate::ui::app_page(&u, &csrf, TITLE, &format!("<div class=\"card\"><h1>Item {}</h1><p>Type : {} · Langue : {} · Source : {}</p><dl>{fields}</dl>{form}<p><a href=\"/review\">Retour à la file</a></p></div>",
             esc(&id), esc(&row.get::<String, _>("kind")), esc(&lang), esc(&row.get::<String, _>("source_ref")))))
     }.await;
     match r {

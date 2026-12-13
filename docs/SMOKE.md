@@ -34,13 +34,16 @@ docker compose --env-file .env run --rm --no-deps -e BOOTSTRAP_ADMIN_EMAIL=moi@e
 ## Graine de démonstration (`scripts/seed_demo.py`)
 - **Données fictives uniquement :** e-mails `@synthetic.solob.local`, textes préfixés `[SYNTHETIC]`. Le mot de passe de démo `SolobSynthetic#2026` est public et ne sert qu'à ces comptes.
 - **Contenu :**
-  - Core : 8 comptes (admin, opérateur, relecteur, élève, enseignant, client, deux talents) et les drapeaux de fonctionnalités par défaut ;
-  - School : profil académique de l'élève (BAC D, SVT) et profil de l'enseignant ;
-  - Business : organisation et projet du client (XOF, mode géré) et deux profils de talents (fon, yo).
-- **Idempotente :** l'action passerelle `seed_synthetic` ne fait rien si les données existent déjà, et les autres étapes sont des *upserts*. Lancer la graine deux fois ne crée aucun doublon ; c'est vérifié en CI et en local.
+  - Core : comptes synthétiques (admin, opérateur, relecteur, finance, commercial, recruteur, chef de projet, support, achats, élève, enseignant, client, deux talents) et les drapeaux de fonctionnalités par défaut ;
+  - Mot de passe partagé, public, uniquement pour ces comptes : `SolobSynthetic#2026`.
+  - Après connexion, chaque rôle arrive sur son accueil : élève et enseignant `/school`, client `/client`, talent `/talent`, opérateur `/flux`, finance `/finance`, commercial `/ventes`, recruteur `/staffing/approbations`, chef de projet `/business`, support `/support`, achats `/achats`, relecteur `/review`, admin `/commande`.
+  - School : profil académique de l'élève (BAC D, SVT), profil de l'enseignant (établissement « Lycée de démonstration »), cours, devoirs et copies fictifs ;
+  - Business : organisation Entreprise Démo A, projets, tâches, rapports de livraison et deux profils de talents (fon, yo).
+- **Idempotente :** l'action passerelle `seed_synthetic` n'ajoute un compte que s'il manque, et les autres étapes sont des *upserts*. Lancer la graine deux fois ne crée aucun doublon ; c'est vérifié en CI et en local.
+- **Dossiers de démonstration :** la même action ajoute, sans doublon, des enregistrements fictifs lus par les tableaux de bord : Entreprise Démo A, Talent Démo 12, devis DV-0142, lot talents semaine 50, ticket, bon de commande, cours et copies. Les dossiers de flux n'ont pas d'`org_id`, pour rester visibles des listes de la passerelle. Les noms sont préfixés Démo ou `[SYNTHETIC]`.
 - **Non destructive :** passage uniquement par l'API, sans DELETE, TRUNCATE ni DROP.
 - **Refusée par la passerelle si `APP_ENV=production`** (`SEED_FORBIDDEN_IN_PRODUCTION`).
-- **Usage :** `SEED_ADMIN_EMAIL=… SEED_ADMIN_PASSWORD=… python3 scripts/seed_demo.py`. Le script vérifie ensuite la connexion des 8 comptes et la lecture des données School et Business.
+- **Usage :** `SEED_ADMIN_EMAIL=… SEED_ADMIN_PASSWORD=… python3 scripts/seed_demo.py`. Le script vérifie ensuite la connexion de chaque compte synthétique et la lecture des données School et Business.
 
 ## Fournisseur d'IA « live »
 Le **mode démo reste le mode par défaut** : explications déterministes et ancrées dans les sources, sans appel réseau. Options :
