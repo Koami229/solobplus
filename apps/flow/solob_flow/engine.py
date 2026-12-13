@@ -46,6 +46,13 @@ RULES = (
     ("interview_ready", 1, "Une personne a indiqué le créneau. Aucun agenda n'est consulté."),
     ("pooled", 1, "La personne est mise en vivier, avec un motif, sans affectation."),
     ("onboarding_ready", 1, "Le contrat, le consentement et l'absence de virement sont confirmés par une personne."),
+    ("statement_reviewed", 1, "Une personne autre que le demandeur valide le relevé. Aucun seuil."),
+    ("support_reviewed", 1, "Une personne autre que le demandeur enregistre le bon ou la réception."),
+    ("dossier_needs_amount", 1, "Une personne autre que le demandeur envoie la facture à la comptabilité."),
+    ("payable_approved", 1, "Facture fournisseur : montant en USD approuvé par une personne autre que le demandeur. Aucun seuil."),
+    ("receivable_approved", 1, "Facture client : montant en USD approuvé par une personne autre que le demandeur. Aucun seuil."),
+    ("first_batch_ready", 1, "Un premier validateur, distinct du demandeur, approuve le lot simulé."),
+    ("second_batch_ready", 1, "Un second validateur, distinct du premier et du demandeur, approuve le lot simulé."),
 )
 
 
@@ -140,7 +147,60 @@ def guard(name: str, ctx: dict, decision: str | None = None, reason: str | None 
         return decision == "approve" and all(ctx.get(key) is True for key in (
             "checklist_contract", "checklist_consent", "checklist_payment",
         ))
+    if name == "statement_reviewed":
+        return _reviewed(ctx, decision, reason) and ctx.get("direction") == "statement"
+    if name == "support_reviewed":
+        return _reviewed(ctx, decision, reason) and ctx.get("direction") in ("purchase_order", "receipt")
+    if name == "dossier_needs_amount":
+        return _reviewed(ctx, decision, reason) and ctx.get("direction") in ("payable", "receivable")
+    if name == "payable_approved":
+        return _finance_amount(ctx, decision) and ctx.get("direction") == "payable" and _not_submitter(ctx, "finance_approved_by")
+    if name == "receivable_approved":
+        return _finance_amount(ctx, decision) and ctx.get("direction") == "receivable" and _not_submitter(ctx, "finance_approved_by")
+    if name == "first_batch_ready":
+        return (
+            decision == "approve"
+            and bool(ctx.get("first_approver"))
+            and ctx.get("first_approver") != ctx.get("opened_by")
+            and int(ctx.get("batch_count") or 0) > 0
+        )
+    if name == "second_batch_ready":
+        return (
+            decision == "approve"
+            and bool(ctx.get("second_approver"))
+            and ctx.get("second_approver") != ctx.get("opened_by")
+            and ctx.get("second_approver") != ctx.get("first_approver")
+        )
     raise FlowError(500, "UNKNOWN_GUARD", f"Garde inconnue : {name}")
+
+
+def _anomalies_ack(ctx: dict, reason: str | None) -> bool:
+    codes = ctx.get("anomaly_codes") or []
+    if codes and not (reason and str(reason).strip()):
+        return False
+    return True
+
+
+def _reviewed(ctx: dict, decision: str | None, reason: str | None) -> bool:
+    return (
+        decision == "approve"
+        and bool(ctx.get("reviewed_by"))
+        and ctx.get("reviewed_by") != ctx.get("submitted_by")
+        and _anomalies_ack(ctx, reason)
+    )
+
+
+def _finance_amount(ctx: dict, decision: str | None) -> bool:
+    return (
+        decision == "approve"
+        and ctx.get("amount_minor") is not None
+        and ctx.get("currency") == "USD"
+        and bool(ctx.get("finance_approved_by"))
+    )
+
+
+def _not_submitter(ctx: dict, key: str) -> bool:
+    return bool(ctx.get(key)) and ctx.get(key) != ctx.get("submitted_by")
 
 
 def _status_for(step: Step) -> str:
@@ -209,8 +269,26 @@ def decide(defn: Definition, inst: Instance, decision: str, reason: str, extra: 
             raise FlowError(400, "REASON_REQUIRED", "Indiquez le créneau. Aucun agenda n'est relié.")
         if decision == "approve" and step.key == "onboarding":
             raise FlowError(409, "CHECKLIST_REQUIRED", "Confirmez le contrat, le consentement et l'absence de virement. Aucun paiement n'est lancé.")
+        if decision == "approve" and step.key == "finance_review":
+            if ctx.get("reviewed_by") and ctx.get("reviewed_by") == ctx.get("submitted_by"):
+                raise FlowError(403, "SELF_APPROVAL_FORBIDDEN", "Le demandeur ne valide pas son propre dossier.")
+            if ctx.get("anomaly_codes") and not (reason and str(reason).strip()):
+                raise FlowError(400, "ANOMALY_ACK", "Une anomalie est signalée. Indiquez le motif de la validation.")
+            raise FlowError(409, "REVIEW_REQUIRED", "Cette pièce ne peut pas avancer ainsi.")
+        if decision == "approve" and step.key == "finance_amount" and ctx.get("finance_approved_by") == ctx.get("submitted_by"):
+            raise FlowError(403, "SELF_APPROVAL_FORBIDDEN", "Le demandeur ne valide pas son propre dossier.")
         if decision == "approve" and step.key == "finance_amount":
             raise FlowError(409, "AMOUNT_REQUIRED", "Le montant en dollars doit être saisi avant l'approbation de la comptabilité.")
+        if decision == "approve" and step.key == "first_approval":
+            if ctx.get("first_approver") == ctx.get("opened_by"):
+                raise FlowError(403, "SELF_APPROVAL_FORBIDDEN", "Le demandeur ne valide pas son propre lot.")
+            raise FlowError(409, "BATCH_REQUIRED", "Le lot n'est pas prêt pour un premier accord.")
+        if decision == "approve" and step.key == "second_approval":
+            if ctx.get("second_approver") == ctx.get("first_approver"):
+                raise FlowError(409, "DISTINCT_APPROVER", "Le second accord est une autre personne que la première.")
+            if ctx.get("second_approver") == ctx.get("opened_by"):
+                raise FlowError(403, "SELF_APPROVAL_FORBIDDEN", "Le demandeur ne valide pas son propre lot.")
+            raise FlowError(409, "BATCH_REQUIRED", "Le lot n'est pas prêt pour le second accord.")
         if decision == "approve" and step.key == "proposal_review":
             raise FlowError(409, "DRAFT_REQUIRED", "Le brouillon doit être relu avant l'approbation.")
         if decision == "won":

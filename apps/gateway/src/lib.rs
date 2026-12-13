@@ -12,6 +12,7 @@ pub mod crypto;
 pub mod db;
 pub mod demo;
 pub mod error;
+pub mod finance_ui;
 pub mod flow_ui;
 pub mod http;
 pub mod launch_ui;

@@ -70,6 +70,8 @@ pub fn router(state: AppState) -> Router {
         .route("/staffing/approbations.json", get(crate::flow_ui::inbox_json))
         .route("/staffing/approbations/:id", get(crate::flow_ui::inbox_item))
         .route("/staffing/approbations/:id/decision", post(crate::flow_ui::inbox_decision))
+        .route("/finance", get(crate::finance_ui::page_get).post(crate::finance_ui::page_post))
+        .route("/finance/:id", get(crate::finance_ui::item_get).post(crate::finance_ui::item_post))
         .route("/ventes", get(crate::sales_ui::pipeline_get).post(crate::sales_ui::pipeline_post))
         .route("/commande", get(crate::command_ui::page).post(crate::command_ui::retry_post))
         .route("/ventes/:id", get(crate::sales_ui::item_get).post(crate::sales_ui::item_post))
