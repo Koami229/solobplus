@@ -1,4 +1,16 @@
-# Caddy on the Vultr VM. Replace SOLOB_DOMAIN before use. Nothing here is deployed by CI.
-{$SOLOB_DOMAIN:example.online.invalid} {
-	reverse_proxy 127.0.0.1:8100
+# HTTPS reverse proxy. SOLOB_DOMAIN and SOLOB_ACME_EMAIL come from the environment.
+# No domain is written here.
+{
+	email {$SOLOB_ACME_EMAIL}
+}
+
+{$SOLOB_DOMAIN} {
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	reverse_proxy gateway:8100
 }
