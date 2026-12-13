@@ -1230,11 +1230,17 @@ fn inbox_main(csrf: &str, rows: &[FlowRow], err: Option<&str>, role: &str) -> St
     let mut amount_sum = 0i64;
     for row in rows {
         let who = crate::present::display_title(
-            row.context.get("name").and_then(|v| v.as_str()).unwrap_or(&row.name),
+            row.context
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&row.name),
             "Candidat",
         );
         let mission = crate::present::display_title(
-            row.context.get("mission").and_then(|v| v.as_str()).unwrap_or(""),
+            row.context
+                .get("mission")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
             "Mission linguistique",
         );
         let score = score_text(row);
@@ -1284,18 +1290,44 @@ fn inbox_main(csrf: &str, rows: &[FlowRow], err: Option<&str>, role: &str) -> St
             &rows.iter().take(6).count().to_string(),
             "scores connus"
         ),
-        crate::present::kpi("Montants", &crate::present::usd_cents(amount_sum), "proposés dans la file")
+        crate::present::kpi(
+            "Montants",
+            &if amount_sum == 0 {
+                "0 USD".into()
+            } else {
+                crate::present::usd_cents(amount_sum)
+            },
+            "proposés dans la file"
+        )
     );
-    let _ = (csrf, role);
+    let mut forms = String::new();
+    for row in rows {
+        let form = action_form(csrf, row, role);
+        if form.is_empty() {
+            continue;
+        }
+        let who = crate::present::display_title(
+            row.context
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&row.name),
+            "Candidature",
+        );
+        forms.push_str(&format!(
+            "<details class=\"fold\"><summary>Décision · {}</summary><div class=\"fold-b\">{form}</div></details>",
+            ui::esc(&who)
+        ));
+    }
     format!(
         "<article class=\"sheet\"><div class=\"wrap\" id=\"flow-inbox\"><p class=\"eyebrow\">Staffing</p>\
 <h1>File d'approbation</h1>{err}\
 <p>En attente : <strong id=\"flow-inbox-count\">{pending}</strong>.</p>\
-<p class=\"lede\">Une affectation n'est créée que si la langue a été vérifiée, qu'une personne approuve la candidature, puis que la comptabilité valide le montant. Aucun seuil de montant n'est appliqué. La décision se prend dans le dossier.</p>\
+<p class=\"lede\">Une affectation n'est créée que si la langue a été vérifiée, qu'une personne approuve la candidature, puis que Comptabilité et Finance valide le montant. Aucun seuil de montant n'est appliqué. La décision se prend dans le dossier.</p>\
 {kpis}\
 <p><a href=\"/flux\">Boîte commune</a></p>\
 <div class=\"card\"><h3>Candidatures</h3>{table}</div>\
-<div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Présélection de l'IA</div><div class=\"col\">{short}</div></div></div></article>"
+<div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Présélection de l'IA</div><div class=\"col\">{short}</div></div>\
+{forms}</div></article>"
     )
 }
 
@@ -1332,7 +1364,12 @@ fn action_form(csrf: &str, row: &FlowRow, role: &str) -> String {
 
 fn finance_form(csrf: &str, id: &str, can_approve: bool, current: Option<i64>) -> String {
     let shown = current
-        .map(|n| format!("<p>Montant actuel : <strong>{}</strong>.</p>", crate::present::usd_cents(n)))
+        .map(|n| {
+            format!(
+                "<p>Montant actuel : <strong>{}</strong>.</p>",
+                crate::present::usd_cents(n)
+            )
+        })
         .unwrap_or_default();
     let buttons = if can_approve {
         let modify = if current.is_some() {
@@ -1462,7 +1499,10 @@ fn detail_main(csrf: &str, row: &FlowRow, err: Option<&str>, role: &str) -> Stri
 <p>Courriel : {}</p><p>Langues indiquées : {}</p><p>Compétences : {}</p><p>Message : {}</p>\
 {form}{}<p><a href=\"/staffing/approbations\">Retour à la file</a></p></div></article>",
         ui::esc(&crate::present::display_title(
-            row.context.get("name").and_then(|v| v.as_str()).unwrap_or(&row.name),
+            row.context
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&row.name),
             "Candidature",
         )),
         ui::esc(&summary(row)),

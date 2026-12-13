@@ -261,7 +261,8 @@ fn flux_board(rows: &[Wait]) -> String {
 }
 
 fn flux_title(row: &Wait) -> String {
-    let titled = crate::present::display_title(crate::present::ctx_str(&row.context, "title"), &row.label);
+    let titled =
+        crate::present::display_title(crate::present::ctx_str(&row.context, "title"), &row.label);
     if titled != "Dossier" {
         return titled;
     }
@@ -330,41 +331,72 @@ async fn waiting(s: &AppState) -> Result<Vec<Wait>, AppError> {
     tx.commit().await.ok();
     Ok(rows
         .into_iter()
-        .map(|(id, key, step, name, message, doc, ticket, purchase, ticket_text, doc_title, context)| {
-            let href = match key.as_str() {
-                "staffing_language_mission" => format!("/staffing/approbations/{id}"),
-                "business_sales_quote" => format!("/ventes/{id}"),
-                "finance_document" | "finance_payout_batch" => {
-                    format!("/finance/{}", doc.unwrap_or_else(|| id.clone()))
-                }
-                "support_ticket" => format!("/support/{}", ticket.unwrap_or_else(|| id.clone())),
-                "purchase_request" => format!("/achats/{}", purchase.unwrap_or_else(|| id.clone())),
-                _ => "/flux".into(),
-            };
-            let label = if name.trim().is_empty() {
-                id.clone()
-            } else {
-                name.clone()
-            };
-            let mut context: serde_json::Value =
-                serde_json::from_str(&context).unwrap_or_else(|_| serde_json::json!({}));
-            fill_context(&mut context, &message, &ticket_text, &doc_title, &name);
-            Wait {
-                domain: domain_label(&key).into(),
+        .map(
+            |(
+                id,
+                key,
                 step,
-                label,
-                href,
+                name,
+                message,
+                doc,
+                ticket,
+                purchase,
+                ticket_text,
+                doc_title,
                 context,
-            }
-        })
+            )| {
+                let href = match key.as_str() {
+                    "staffing_language_mission" => format!("/staffing/approbations/{id}"),
+                    "business_sales_quote" => format!("/ventes/{id}"),
+                    "finance_document" | "finance_payout_batch" => {
+                        format!("/finance/{}", doc.unwrap_or_else(|| id.clone()))
+                    }
+                    "support_ticket" => {
+                        format!("/support/{}", ticket.unwrap_or_else(|| id.clone()))
+                    }
+                    "purchase_request" => {
+                        format!("/achats/{}", purchase.unwrap_or_else(|| id.clone()))
+                    }
+                    _ => "/flux".into(),
+                };
+                let label = if name.trim().is_empty() {
+                    id.clone()
+                } else {
+                    name.clone()
+                };
+                let mut context: serde_json::Value =
+                    serde_json::from_str(&context).unwrap_or_else(|_| serde_json::json!({}));
+                fill_context(&mut context, &message, &ticket_text, &doc_title, &name);
+                Wait {
+                    domain: domain_label(&key).into(),
+                    step,
+                    label,
+                    href,
+                    context,
+                }
+            },
+        )
         .collect())
 }
 
-fn fill_context(ctx: &mut serde_json::Value, message: &str, ticket: &str, doc_title: &str, name: &str) {
+fn fill_context(
+    ctx: &mut serde_json::Value,
+    message: &str,
+    ticket: &str,
+    doc_title: &str,
+    name: &str,
+) {
     let parts: Vec<&str> = message.split(" | ").map(str::trim).collect();
     let dollars = parts.get(2).and_then(|p| p.parse::<i64>().ok());
-    let Some(obj) = ctx.as_object_mut() else { return };
-    if obj.get("title").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+    let Some(obj) = ctx.as_object_mut() else {
+        return;
+    };
+    if obj
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .is_empty()
+    {
         let title = if parts.len() >= 2 && !parts[1].is_empty() {
             parts[1].to_string()
         } else if let Some((_, rest)) = ticket.split_once(" — ") {
@@ -380,7 +412,12 @@ fn fill_context(ctx: &mut serde_json::Value, message: &str, ticket: &str, doc_ti
             obj.insert("title".into(), serde_json::Value::String(title));
         }
     }
-    if obj.get("ref").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+    if obj
+        .get("ref")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .is_empty()
+    {
         let reference = if parts.first().is_some_and(|p| p.contains('-')) {
             parts[0].to_string()
         } else {
@@ -395,8 +432,17 @@ fn fill_context(ctx: &mut serde_json::Value, message: &str, ticket: &str, doc_ti
             obj.insert("amount_minor".into(), serde_json::json!(dollars * 100));
         }
     }
-    if obj.get("by").and_then(|v| v.as_str()).unwrap_or("").is_empty() && !name.trim().is_empty() {
-        obj.insert("by".into(), serde_json::Value::String(name.trim().to_string()));
+    if obj
+        .get("by")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .is_empty()
+        && !name.trim().is_empty()
+    {
+        obj.insert(
+            "by".into(),
+            serde_json::Value::String(name.trim().to_string()),
+        );
     }
 }
 
@@ -469,7 +515,8 @@ pub(crate) fn why_from_value(ctx: &Value) -> String {
         "interview_slot",
     ] {
         if key == "risk" {
-            let words = crate::present::risk_words(ctx.get(key).and_then(|v| v.as_str()).unwrap_or(""));
+            let words =
+                crate::present::risk_words(ctx.get(key).and_then(|v| v.as_str()).unwrap_or(""));
             if !words.is_empty() {
                 bits.push_str(&format!("<p>{}</p>", ui::esc(&words)));
             }

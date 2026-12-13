@@ -611,7 +611,8 @@ async fn talent_page(
         esc(&crate::present::usd_cents(payout))
     ));
     out += &mission_html;
-    out += &format!("<div class=\"card\"><div class=\"card-h\"><h3>Ton parcours</h3><a href=\"#etape\">Étape en cours</a></div>{journey}</div>");
+    out += &format!("<div class=\"card\"><div class=\"card-h\"><h3>Ton parcours</h3><a href=\"#etape\">Étape en cours</a></div>{journey}\
+<p class=\"muted\">Étape 1 : le test. Ensuite l'entretien, la Revue humaine, puis le Badge.</p></div>");
     out += "<details class=\"fold\" id=\"etape\"><summary>Étape en cours</summary><div class=\"fold-b\">";
     let passed = j
         .as_ref()
@@ -841,7 +842,11 @@ async fn client_page(
                         .iter()
                         .find_map(|(_, _, _, _, deadline)| {
                             let shown = crate::present::fr_date(deadline);
-                            if shown.is_empty() { None } else { Some(shown) }
+                            if shown.is_empty() {
+                                None
+                            } else {
+                                Some(shown)
+                            }
                         })
                         .unwrap_or_else(|| "à planifier".into()),
                     "échéance du dossier"
@@ -927,7 +932,8 @@ async fn client_page(
                 ));
             }
             quote_table.push_str("</tbody></table></div>");
-            let project_ids: Vec<String> = projects.iter().map(|(id, _, _, _, _)| id.clone()).collect();
+            let project_ids: Vec<String> =
+                projects.iter().map(|(id, _, _, _, _)| id.clone()).collect();
             let reports: Vec<(String, String)> = if project_ids.is_empty() {
                 Vec::new()
             } else {

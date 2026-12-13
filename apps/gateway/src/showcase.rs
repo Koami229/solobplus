@@ -302,14 +302,18 @@ UPDATE finance_documents SET source_text = 'Lot talents, semaine 50',
 WHERE id = 'fin_demo_pay';
 
 INSERT INTO finance_documents (id, kind, source_text, submitted_by, status, extracted)
-SELECT 'fin_demo_fac_a', 'receivable', 'Facture Entreprise Démo A', u.id, 'open',
- '{"title":"Facture · Entreprise Démo A","ref":"FAC-2208","who":"Entreprise Démo A","lines":[["Annotation, 3 000 tâches",954500],["Remise 12 %",-114500]],"note":"Conforme au devis DV-0142","ai":"ok","total_minor":840000}'::jsonb
+SELECT 'fin_demo_fac_a', 'receivable',
+ E'Facture Entreprise Démo A\ndirection: receivable\ncontrepartie: Entreprise Démo A\nreference: FAC-2208\nmontant_cents: 840000',
+ u.id, 'open',
+ '{"title":"Facture · Entreprise Démo A","ref":"FAC-2208","who":"Entreprise Démo A","lines":[["Annotation, 3 000 tâches",954500],["Remise 12 %",-114500]],"note":"Conforme au devis DV-0142","ai":"ok","total_minor":840000,"extracted_amount_minor":840000}'::jsonb
 FROM users u WHERE u.email = 'finance.aya@synthetic.solob.local'
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO finance_documents (id, kind, source_text, submitted_by, status, extracted)
-SELECT 'fin_demo_fac_f', 'receivable', 'Facture Entreprise Démo F', u.id, 'open',
- '{"title":"Facture · Entreprise Démo F","ref":"FAC-2209","who":"Entreprise Démo F","lines":[["Pilote 2 semaines",420000]],"note":"Conforme au devis DV-0139","ai":"ok","total_minor":420000}'::jsonb
+SELECT 'fin_demo_fac_f', 'receivable',
+ E'Facture Entreprise Démo F\ndirection: receivable\ncontrepartie: Entreprise Démo F\nreference: FAC-2209\nmontant_cents: 420000',
+ u.id, 'open',
+ '{"title":"Facture · Entreprise Démo F","ref":"FAC-2209","who":"Entreprise Démo F","lines":[["Pilote 2 semaines",420000]],"note":"Conforme au devis DV-0139","ai":"ok","total_minor":420000,"extracted_amount_minor":420000}'::jsonb
 FROM users u WHERE u.email = 'finance.aya@synthetic.solob.local'
 ON CONFLICT (id) DO NOTHING;
 
@@ -434,10 +438,14 @@ SELECT 'dlv_demo_lot1', 'prj_demo_juridique', u.id, 'Lot 1 — échantillon acce
 FROM users u WHERE u.email = 'projet.koffi@synthetic.solob.local'
 ON CONFLICT (id) DO NOTHING;
 
-UPDATE finance_documents SET extracted = '{"title":"Facture · Entreprise Démo A","ref":"FAC-2208","who":"Entreprise Démo A","lines":[["Annotation, 3 000 tâches",954500],["Remise 12 %",-114500]],"note":"Conforme au devis DV-0142","ai":"ok","total_minor":840000}'::jsonb
+UPDATE finance_documents SET
+  source_text = E'Facture Entreprise Démo A\ndirection: receivable\ncontrepartie: Entreprise Démo A\nreference: FAC-2208\nmontant_cents: 840000',
+  extracted = '{"title":"Facture · Entreprise Démo A","ref":"FAC-2208","who":"Entreprise Démo A","lines":[["Annotation, 3 000 tâches",954500],["Remise 12 %",-114500]],"note":"Conforme au devis DV-0142","ai":"ok","total_minor":840000,"extracted_amount_minor":840000}'::jsonb
 WHERE id = 'fin_demo_fac_a';
 
-UPDATE finance_documents SET extracted = '{"title":"Facture · Entreprise Démo F","ref":"FAC-2209","who":"Entreprise Démo F","lines":[["Pilote 2 semaines",420000]],"note":"Conforme au devis DV-0139","ai":"ok","total_minor":420000}'::jsonb
+UPDATE finance_documents SET
+  source_text = E'Facture Entreprise Démo F\ndirection: receivable\ncontrepartie: Entreprise Démo F\nreference: FAC-2209\nmontant_cents: 420000',
+  extracted = '{"title":"Facture · Entreprise Démo F","ref":"FAC-2209","who":"Entreprise Démo F","lines":[["Pilote 2 semaines",420000]],"note":"Conforme au devis DV-0139","ai":"ok","total_minor":420000,"extracted_amount_minor":420000}'::jsonb
 WHERE id = 'fin_demo_fac_f';
 
 UPDATE crm_contacts SET full_name = 'Awa Démo' WHERE id = 'ctc_demo_a';

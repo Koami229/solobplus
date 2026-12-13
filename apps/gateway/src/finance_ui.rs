@@ -384,7 +384,14 @@ async fn instance_for(s: &AppState, id: &str) -> Result<Option<String>, AppError
 
 fn doc_cents(row: &DocRow) -> i64 {
     if let Some(total) = crate::present::ctx_i64(&row.extracted, "total_minor") {
-        return total;
+        if total != 0 {
+            return total;
+        }
+    }
+    if let Some(amount) = crate::present::ctx_i64(&row.extracted, "extracted_amount_minor") {
+        if amount != 0 {
+            return amount;
+        }
     }
     row.extracted
         .get("lines")
@@ -392,7 +399,11 @@ fn doc_cents(row: &DocRow) -> i64 {
         .map(|lines| {
             lines
                 .iter()
-                .filter_map(|line| line.as_array().and_then(|pair| pair.get(1)).and_then(crate::present::value_i64))
+                .filter_map(|line| {
+                    line.as_array()
+                        .and_then(|pair| pair.get(1))
+                        .and_then(crate::present::value_i64)
+                })
                 .sum()
         })
         .unwrap_or(0)
@@ -400,11 +411,24 @@ fn doc_cents(row: &DocRow) -> i64 {
 
 fn doc_title(row: &DocRow) -> String {
     let from_json = crate::present::ctx_str(&row.extracted, "title");
-    if from_json.is_empty() {
-        crate::present::display_title(&row.label, "Montant à valider")
-    } else {
-        crate::present::clean(from_json)
+    if !from_json.is_empty() {
+        return crate::present::clean(from_json);
     }
+    let who = {
+        let party = crate::present::ctx_str(&row.extracted, "counterparty");
+        if party.is_empty() {
+            crate::present::ctx_str(&row.extracted, "who")
+        } else {
+            party
+        }
+    };
+    if !who.is_empty() {
+        return format!("Facture · {}", crate::present::clean(who));
+    }
+    crate::present::display_title(
+        &crate::present::public_text(&row.label),
+        "Montant à valider",
+    )
 }
 
 fn finance_side(row: &DocRow) -> String {

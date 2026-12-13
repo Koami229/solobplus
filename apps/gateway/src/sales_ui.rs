@@ -407,6 +407,8 @@ async fn finish(
                 step: String::new(),
                 status: String::new(),
                 name: String::new(),
+                organization: String::new(),
+                message: String::new(),
                 context: json!({}),
                 draft: String::new(),
                 questions: String::new(),
@@ -429,6 +431,8 @@ struct Row {
     step: String,
     status: String,
     name: String,
+    organization: String,
+    message: String,
     context: serde_json::Value,
     draft: String,
     questions: String,
@@ -439,6 +443,7 @@ async fn load_rows(s: &AppState) -> Result<Vec<Row>, AppError> {
     let mut tx = crate::db::staff_tx(&s.pool).await?;
     let rows = sqlx::query(
         "SELECT i.id, i.current_step AS step, i.status, i.context::text AS context_text, COALESCE(q.full_name,'') AS full_name, \
+         COALESCE(q.organization,'') AS organization, COALESCE(q.message,'') AS message, \
          COALESCE(p.draft_text,'') AS draft_text, COALESCE(p.questions_json::text,'[]') AS questions, COALESCE(p.completeness,0) AS completeness \
          FROM workflow_runs i LEFT JOIN public_inquiries q ON q.id=i.subject_id \
          LEFT JOIN flow_proposals p ON p.instance_id=i.id \
@@ -455,6 +460,7 @@ async fn load_one(s: &AppState, id: &str) -> Result<Option<Row>, AppError> {
     let mut tx = crate::db::staff_tx(&s.pool).await?;
     let row = sqlx::query(
         "SELECT i.id, i.current_step AS step, i.status, i.context::text AS context_text, COALESCE(q.full_name,'') AS full_name, \
+         COALESCE(q.organization,'') AS organization, COALESCE(q.message,'') AS message, \
          COALESCE(p.draft_text,'') AS draft_text, COALESCE(p.questions_json::text,'[]') AS questions, COALESCE(p.completeness,0) AS completeness \
          FROM workflow_runs i LEFT JOIN public_inquiries q ON q.id=i.subject_id \
          LEFT JOIN flow_proposals p ON p.instance_id=i.id \
@@ -472,11 +478,68 @@ fn row_from(r: &sqlx::postgres::PgRow) -> Row {
         step: r.try_get("step").unwrap_or_default(),
         status: r.try_get("status").unwrap_or_default(),
         name: r.try_get("full_name").unwrap_or_default(),
+        organization: r.try_get("organization").unwrap_or_default(),
+        message: r.try_get("message").unwrap_or_default(),
         context: serde_json::from_str(&raw).unwrap_or_else(|_| json!({})),
         draft: r.try_get("draft_text").unwrap_or_default(),
         questions: r.try_get("questions").unwrap_or_default(),
         completeness: r.try_get("completeness").unwrap_or(0),
     }
+}
+
+fn deal_cents(row: &Row) -> Option<i64> {
+    if let Some(n) = crate::present::ctx_i64(&row.context, "amount_minor") {
+        return Some(n);
+    }
+    let message = if row.message.trim().is_empty() {
+        crate::present::ctx_str(&row.context, "message")
+    } else {
+        row.message.as_str()
+    };
+    let parts: Vec<&str> = message.split(" | ").map(str::trim).collect();
+    parts
+        .get(2)
+        .and_then(|p| p.parse::<i64>().ok())
+        .map(|dollars| dollars * 100)
+}
+
+fn deal_lines(row: &Row, who: &str, title: &str) -> (String, String) {
+    let message = if row.message.trim().is_empty() {
+        crate::present::ctx_str(&row.context, "message").to_string()
+    } else {
+        row.message.clone()
+    };
+    let subject = message
+        .split(" | ")
+        .nth(1)
+        .map(crate::present::clean)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| crate::present::display_title(title, "Opportunité"));
+    let contact = {
+        let by = crate::present::clean(crate::present::ctx_str(&row.context, "by"));
+        if by.is_empty() {
+            crate::present::clean(who)
+        } else {
+            by
+        }
+    };
+    let org = {
+        let party = crate::present::clean(crate::present::ctx_str(&row.context, "party"));
+        if !party.is_empty() {
+            party
+        } else {
+            crate::present::clean(&row.organization)
+        }
+    };
+    let org_line = if org.is_empty() { subject.clone() } else { org };
+    let contact_line = if !contact.is_empty() && contact != org_line {
+        contact
+    } else if subject != org_line {
+        subject
+    } else {
+        org_line.clone()
+    };
+    (org_line, contact_line)
 }
 
 fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
@@ -523,19 +586,12 @@ fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
             _ => i,
         };
         counts[i] += 1;
-        let cents = crate::present::ctx_i64(&row.context, "amount_minor");
+        let cents = deal_cents(row);
         if let Some(n) = cents {
             sums[i] += n;
         }
         let money = cents.map(crate::present::usd_cents).unwrap_or_default();
-        let party = crate::present::clean(
-            row.context
-                .get("party")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(who),
-        );
-        let label = crate::present::display_title(title, "Opportunité");
+        let (org_line, contact_line) = deal_lines(row, who, title);
         let money_html = if money.is_empty() {
             String::new()
         } else {
@@ -550,8 +606,8 @@ fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
             };
             picked = format!(
                 "<div class=\"card\"><div class=\"faint\">Opportunité sélectionnée</div><h3>{}</h3><p>{}</p><p class=\"num\"><b>{}</b></p><div class=\"ai\"><div class=\"ai-h\"><span class=\"spark\"></span>Proposition de l'IA</div><p>{}</p></div><p><a class=\"btn sm\" href=\"/ventes/{}\">Ouvrir le dossier</a></p></div>",
-                ui::esc(&label),
-                ui::esc(&party),
+                ui::esc(&org_line),
+                ui::esc(&contact_line),
                 ui::esc(&money),
                 ui::esc(&ai),
                 ui::esc(&row.id)
@@ -560,8 +616,8 @@ fn list_main(csrf: &str, rows: &[Row], err: Option<&str>) -> String {
         buckets[i].push_str(&format!(
             "<a class=\"deal\" href=\"/ventes/{}\"><div><strong>{}</strong></div><div class=\"muted\">{}</div><div class=\"row\">{money_html}<span class=\"sp\"></span>{}</div></a>",
             ui::esc(&row.id),
-            ui::esc(&party),
-            ui::esc(&label),
+            ui::esc(&org_line),
+            ui::esc(&contact_line),
             crate::present::status_pill(if stage.is_empty() { row.status.as_str() } else { stage })
         ));
     }
@@ -649,7 +705,12 @@ fn detail(csrf: &str, row: &Row, role: &str, err: Option<&str>) -> String {
     } else if row.step == "finance_amount" && (role == "finance" || role == "admin") {
         let current = row.context.get("amount_minor").and_then(|v| v.as_i64());
         let shown = current
-            .map(|n| format!("<p>Montant actuel : <strong>{}</strong>.</p>", crate::present::usd_cents(n)))
+            .map(|n| {
+                format!(
+                    "<p>Montant actuel : <strong>{}</strong>.</p>",
+                    crate::present::usd_cents(n)
+                )
+            })
             .unwrap_or_default();
         let buttons = if role == "finance" {
             let modify = if current.is_some() {
