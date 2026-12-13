@@ -25,6 +25,7 @@ def new_id(prefix: str) -> str:
 
 def run(conn, name: str, inst: Instance) -> dict:
     from . import finance as fin
+    from . import operations as ops
     fn = {
         "intake": intake,
         "draft_offer": draft_offer,
@@ -51,6 +52,22 @@ def run(conn, name: str, inst: Instance) -> dict:
         "finance_open_batch": fin.finance_open_batch,
         "finance_simulate_payout": fin.finance_simulate_payout,
         "finance_batch_refused": fin.finance_batch_refused,
+        "support_intake": ops.support_intake,
+        "support_triage": ops.support_triage,
+        "support_investigate": ops.support_investigate,
+        "support_propose": ops.support_propose,
+        "support_risk": ops.support_risk,
+        "support_hold_reply": ops.support_hold_reply,
+        "support_close_refused": ops.support_close_refused,
+        "purchase_intake": ops.purchase_intake,
+        "purchase_control": ops.purchase_control,
+        "purchase_draft_rfq": ops.purchase_draft_rfq,
+        "purchase_compare": ops.purchase_compare,
+        "purchase_explain": ops.purchase_explain,
+        "purchase_place_order": ops.purchase_place_order,
+        "purchase_track": ops.purchase_track,
+        "purchase_note_delay": ops.purchase_note_delay,
+        "purchase_close_refused": ops.purchase_close_refused,
     }.get(name)
     if fn is None:
         raise FlowError(500, "UNKNOWN_HANDLER", f"Gestionnaire inconnu : {name}")
